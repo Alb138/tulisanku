@@ -92,7 +92,8 @@ Training and evaluation (after the NIST and drawn datasets are built):
 .venv/Scripts/python scripts/evaluate_baselines.py
 .venv/Scripts/python scripts/train_gan.py --style-critic --steps 20000 --out checkpoints/gan_style   # ~70 min
 .venv/Scripts/python scripts/evaluate_gan.py checkpoints/gan_style/ema_015000.pt --name gan_style
-.venv/Scripts/python scripts/train_diffusion.py                    # ~3 h; add --resume after an interruption
+.venv/Scripts/python scripts/train_diffusion.py --style-from checkpoints/gan_style/ema_015000.pt --out checkpoints/diffusion_ganstyle
+                                                                   # ~3.5 h; add --resume after an interruption
 ```
 
 Making a font from a drawn session (5 letters in, 62 characters + basic punctuation out):

@@ -14,6 +14,12 @@ Unlike a GAN there is no opponent: the loss goes down steadily and is a fair pro
 
 The evaluation networks (character classifier, style encoder) are NOT used for training.
 
+--style-from <GAN checkpoint>: copy the GAN generator's trained style encoder (the part that reads
+the reference glyphs; same layout as the U-Net's) and keep it fixed. Trained from scratch, the
+U-Net's own encoder was still ignoring the references at 10k steps (style score at chance): "predict
+the noise" barely rewards getting a glyph's overall shape right, and that is where style shows.
+With --resume, pass the same --style-from again.
+
 Outputs: <out>/last.pt (for --resume, every --sample-every steps), <out>/ema_<step>.pt,
 outputs/<run>/samples/step_<step>.png, outputs/results/<run>_history.json  (<run> = name of --out)
 """
@@ -53,6 +59,8 @@ def main():
     # spills into system memory (9 s/step); this fits in 2.5 GB at 0.33 s/step.
     parser.add_argument("--channels", type=int, nargs="+", default=[32, 64, 128, 192])
     parser.add_argument("--blocks", type=int, default=1, help="residual blocks per level on the way down")
+    parser.add_argument("--style-from", type=Path, default=None,
+                        help="GAN checkpoint whose trained style encoder is copied in and kept fixed")
     parser.add_argument("--ema", type=float, default=0.999)
     parser.add_argument("--sample-every", type=int, default=1000)
     parser.add_argument("--eval-every", type=int, default=10000, help="generating is slow (~3 s per writer)")
@@ -72,11 +80,19 @@ def main():
     config = {"channels": tuple(args.channels), "blocks": args.blocks,
               "attention": tuple(i >= len(args.channels) - 2 for i in range(len(args.channels)))}  # attention at 16 and 8 px
     unet = UNet(**config).to(DEVICE)
+    if args.style_from:
+        # The U-Net then only has to learn to USE the style, not also to read it from the references.
+        gan = torch.load(args.style_from, map_location=DEVICE)["generator_ema"]
+        prefix = "style_body."
+        unet.style.body.load_state_dict({k[len(prefix):]: v for k, v in gan.items() if k.startswith(prefix)})
+        unet.style.requires_grad_(False)
     unet_ema = copy.deepcopy(unet).eval().requires_grad_(False)
     diffusion = Diffusion(device=DEVICE)
-    opt = torch.optim.AdamW(unet.parameters(), lr=args.lr, weight_decay=0.0)
+    trained = [p for p in unet.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(trained, lr=args.lr, weight_decay=0.0)
     schedule = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / args.warmup))
-    print(f"U-Net {sum(p.numel() for p in unet.parameters()):,} parameters", flush=True)
+    print(f"U-Net {sum(p.numel() for p in unet.parameters()):,} parameters "
+          f"({sum(p.numel() for p in trained):,} trained)", flush=True)
 
     start, history = 0, []
     args.out.mkdir(parents=True, exist_ok=True)
@@ -144,7 +160,7 @@ def main():
             print(f"  validation ({n_val} NIST val writers, k=5): " + "  ".join(f"{m}={v:.3f}" for m, v in scores.items()),
                   flush=True)
             torch.save({"unet_ema": unet_ema.state_dict(), "config": config, "content_bank": save_bank,
-                        "step": step, "val": scores}, args.out / f"ema_{step:06d}.pt")
+                        "step": step, "val": scores, "style_from": str(args.style_from)}, args.out / f"ema_{step:06d}.pt")
             Path("outputs/results").mkdir(parents=True, exist_ok=True)
             json.dump(history, open(f"outputs/results/{run}_history.json", "w"), indent=2)
         if step % args.sample_every == 0 or step == args.steps:  # resume point

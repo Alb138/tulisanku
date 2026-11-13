@@ -29,7 +29,7 @@ METRICS = ["l1", "ssim", "iou", "legible", "style_top1", "style_pct"]
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("settings", nargs="+", help="<guidance>:<ddim steps>, e.g. 1:25 2:25")
-    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/diffusion/ema_030000.pt"))
+    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/diffusion_ganstyle/ema_030000.pt"))
     parser.add_argument("--writers", type=int, default=50)
     parser.add_argument("--k", type=int, default=5)
     args = parser.parse_args()
