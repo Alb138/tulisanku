@@ -18,23 +18,36 @@ and faint ink is lost when outlines are traced at half intensity (and by the cle
 every AI-written i/j, a faint dot above the stem is strengthened, or a round dot is added if
 there is none (restore_dot). Measured on NIST validation writers by scripts/evaluate_studio.py.
 
+Audit and fix (audit): the finished font is drawn back into images (Pillow's FreeType renderer,
+in the dataset layout) and every AI-written character is checked: is it there at all, does it
+fit on the line, is it in one piece (two for i and j), and does our character classifier read
+it as the intended character (look-alikes such as o/O/0 count as right)? A failing character is
+tried in the other versions; the first version that passes replaces it, and characters no
+version fixes are reported, so the person can pick or draw them.
+
 Style strength s (the AI slider): code = mean + s * (code - mean), where mean is the average
 style code of NIST training writers (scripts/style_stats.py). s < 1 moves the AI letters
 towards average handwriting (plainer); s > 1 exaggerates what makes the person's handwriting
 theirs. The letters the person drew are never changed.
 """
+import io
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
 
 from .adapt import AdaptedGan
 from .charset import CHARSET
 from .diffusion_model import DiffusionModel
+from .font import Design, font_bytes, make_font
+from .legibility import GROUP
+from .nist import BASELINE_ROW, CAP_HEIGHT, SIZE
+
+RENDER_PX = round(1000 * CAP_HEIGHT / 700)  # font size at which a capital (700 units) is CAP_HEIGHT px tall
 
 ALL = np.arange(len(CHARSET))
 STRENGTH_LIMITS = (0.5, 1.3)  # at 1.5 strokes broke up and legibility fell (0.88 -> 0.68 on a test writer)
@@ -105,6 +118,38 @@ class Studio:
             session.cache[key] = self.gan.postprocess(glyphs, ALL).astype(np.float16)
         return session.cache[key].astype(np.float32)
 
+    def audit(self, session: Session, reader, picks: dict = None, default: str = "gan", strength: float = 1.0,
+              design: Design = Design()) -> dict:
+        """Check every AI-written character of the font as it will be downloaded; swap failing
+        ones for a version that passes. -> {checked, fixed: [{char, version, reason}],
+        flagged: [{char, reason}], picks: the picks with the fixes}"""
+        picks = dict(picks or {})
+        ai = [c for c, d in zip(CHARSET, session.drawn) if not d]
+
+        def problems(p, chars):
+            glyphs = self.compose(session, p, default, strength)
+            rendered, clipped = render_glyphs(font_bytes(make_font(glyphs, "Audit", design=design)), chars)
+            return dict(zip(chars, check(rendered, clipped, chars, reader)))
+
+        remaining = {c: r for c, r in problems(picks, ai).items() if r}
+        fixed = []
+        for version in self.versions:
+            tries = [c for c in remaining if picks.get(c, default) != version]
+            if not tries:
+                continue
+            trial = {**picks, **{c: version for c in tries}}
+            for c, reason in problems(trial, tries).items():
+                if reason is None:
+                    if version == default:
+                        picks.pop(c, None)
+                    else:
+                        picks[c] = version
+                    fixed.append({"char": c, "version": version, "reason": remaining.pop(c)})
+            if not remaining:
+                break
+        return {"checked": len(ai), "fixed": fixed, "picks": picks,
+                "flagged": [{"char": c, "reason": r} for c, r in remaining.items()]}
+
     def compose(self, session: Session, picks: dict = None, default: str = "gan", strength: float = 1.0) -> np.ndarray:
         """The font's glyphs [62, 64, 64]: drawn letters exactly as drawn, every other character
         from the version picked for it (picks: {char: version}), else from `default`."""
@@ -116,6 +161,45 @@ class Studio:
             else:
                 out[i] = self.alphabet(session, picks.get(char, default), strength)[i]
         return out
+
+
+def render_glyphs(ttf: bytes, chars) -> tuple:
+    """Draw characters of a finished font back into the dataset layout (capitals 36 px tall,
+    baseline on row 43, centred) -> ([m, 64, 64] ink 0..1, [m] bool: did not fit the 64-px box)."""
+    font = ImageFont.truetype(io.BytesIO(ttf), RENDER_PX)
+    out = np.zeros((len(chars), SIZE, SIZE), np.float32)
+    clipped = np.zeros(len(chars), bool)
+    for i, char in enumerate(chars):
+        canvas = Image.new("L", (3 * SIZE, 3 * SIZE), 0)  # the 64-px box is the middle square
+        ImageDraw.Draw(canvas).text((SIZE, SIZE + BASELINE_ROW), char, font=font, fill=255, anchor="ls")
+        ink = np.asarray(canvas, np.float32) / 255
+        rows, cols = np.flatnonzero(ink.max(axis=1) > 0.5), np.flatnonzero(ink.max(axis=0) > 0.5)
+        if not len(rows):
+            continue
+        clipped[i] = rows[0] < SIZE or rows[-1] >= 2 * SIZE or cols[-1] - cols[0] >= SIZE
+        x0 = int(np.clip((cols[0] + cols[-1]) // 2 - SIZE // 2, 0, 2 * SIZE))
+        out[i] = ink[SIZE:2 * SIZE, x0:x0 + SIZE]
+    return out, clipped
+
+
+def check(rendered: np.ndarray, clipped: np.ndarray, chars, reader) -> list:
+    """For each rendered character: None if it is fine, else the reason (shown to the person)."""
+    read = reader.read(rendered)
+    reasons = []
+    for img, clip, char, r in zip(rendered, clipped, chars, read):
+        ink = img > 0.5
+        pieces = ndimage.label(ink, structure=np.ones((3, 3)))[1]
+        if ink.sum() < 8:
+            reasons.append("missing")
+        elif clip:
+            reasons.append("too big for the line")
+        elif pieces >= (2 if char in "ij" else 1) + 2:
+            reasons.append("broken into pieces")
+        elif GROUP[r] != GROUP[CHARSET.index(char)]:
+            reasons.append(f"reads as '{CHARSET[r]}'")
+        else:
+            reasons.append(None)
+    return reasons
 
 
 def has_dot(img: np.ndarray) -> bool:

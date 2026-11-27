@@ -15,14 +15,20 @@ from .charset import LOOK_ALIKE
 from .models.classifier import CharClassifier
 
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[1] / "checkpoints" / "classifier.pt"
+# The app's quality check and photo labels use a second, independently trained classifier
+# (scripts/train_classifier.py --checkpoint checkpoints/audit_classifier.pt --seed 1 --width 48), so
+# the evaluation judge above never chooses what it later scores.
+AUDIT_CHECKPOINT = DEFAULT_CHECKPOINT.with_name("audit_classifier.pt")
 GROUP = np.unique(LOOK_ALIKE, return_inverse=True)[1]  # look-alike group id per character index
 
 
 class Reader:
     def __init__(self, checkpoint: Path = DEFAULT_CHECKPOINT, device: str = None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = CharClassifier().to(self.device).eval()
-        self.model.load_state_dict(torch.load(checkpoint, map_location=self.device)["model"])
+        ckpt = torch.load(checkpoint, map_location=self.device)
+        self.model = CharClassifier(width=ckpt.get("width", 32)).to(self.device).eval()
+        self.model.load_state_dict(ckpt["model"])
+        self.checkpoint = Path(checkpoint)
 
     @torch.no_grad()
     def read(self, images: np.ndarray) -> np.ndarray:

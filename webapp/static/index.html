@@ -13,7 +13,8 @@
       <h1>TULISANKU</h1>
       <p class="lead">Draw a few letters. Get your whole handwriting as a font you can type with.</p>
       <ol class="steps">
-        <li><strong>Draw</strong> at least 5 characters here, or <strong>photograph</strong> letters you wrote on paper.</li>
+        <li><strong>Draw</strong> a few characters here - even one works, five or more match you better - or
+          <strong>photograph</strong> letters you wrote on paper.</li>
         <li><strong>AI</strong> learns your style and writes every other letter and digit.</li>
         <li><strong>Shape</strong> it: pick a version, adjust weight, slant and spacing.</li>
         <li><strong>Type</strong> with your handwriting in Word, Docs or any app.</li>
@@ -117,6 +118,18 @@
           <span id="updating" class="note" aria-live="polite"></span>
         </div>
 
+        <section id="saw" class="saw" aria-labelledby="saw-title">
+          <h3 id="saw-title">What the AI saw in your handwriting</h3>
+          <div id="traits" class="traits"></div>
+          <div id="nearest" class="nearest" hidden>
+            <span class="note">Most similar existing font</span>
+            <strong id="nearest-name"></strong>
+            <img id="nearest-preview" alt="">
+          </div>
+          <p id="size-note" class="note" hidden>You drew no capital letter, so the size of your font was estimated
+            from how tall your letters usually are compared with capitals. Draw a capital to make it exact.</p>
+        </section>
+
         <h3>Versions <span id="versions-status" class="note"></span></h3>
         <p class="note">Different ways the AI could write your missing letters. Pick one; you can still
           choose single letters from other versions below.</p>
@@ -127,6 +140,10 @@
         <button id="reset-design" class="secondary small">Reset design</button>
 
         <h3>Letters</h3>
+        <div id="audit" class="audit" aria-live="polite">
+          <p id="audit-text"></p>
+          <button id="audit-again" class="secondary small">Check again</button>
+        </div>
         <div id="grid"></div>
         <div id="picker" class="picker" hidden>
           <p>Choose a version of <strong id="picker-char"></strong>, or draw it yourself.</p>
@@ -137,7 +154,8 @@
           </div>
         </div>
         <p class="note"><span class="badge">AI</span> marks letters the AI wrote; the others are exactly
-          as you drew them. Tap an AI letter to pick another version of it or draw it yourself.</p>
+          as you drew them. Tap an AI letter to pick another version of it or draw it yourself.
+          A red outline marks a letter the quality check found hard to read.</p>
         <div class="buttons two">
           <button id="more" class="secondary">Draw more</button>
           <button id="restart" class="secondary">Start over</button>

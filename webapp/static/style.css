@@ -114,6 +114,21 @@ canvas { width: 100%; aspect-ratio: 1; background: #fff; border: 1px solid var(-
 .tile.ai::after, .badge { content: "AI"; font-size: 10px; font-weight: 700; color: #fff; background: var(--ai);
                           border-radius: 4px; padding: 0 4px; }
 .tile.ai::after { position: absolute; top: 3px; right: 3px; }
+.tile.flag { border-color: #d0021b; box-shadow: inset 0 0 0 2px #d0021b; }
+.audit { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; background: #fff;
+         border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+.audit p { margin: 0; }
+.audit button { flex: none; }
+.linkish { background: none; color: var(--accent); padding: 0; border-radius: 0; text-decoration: underline; font-weight: 600; }
+.saw { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 12px; margin-top: 12px; }
+.saw h3 { margin-top: 10px; }
+.traits { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.trait { display: flex; flex-direction: column; }
+.trait-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.trait strong { font-size: 17px; }
+.nearest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 12px; padding-top: 10px;
+           border-top: 1px solid var(--line); }
+.nearest img { height: 34px; max-width: 100%; }
 .picker { margin-top: 10px; padding: 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
 .picker p { margin: 0 0 8px; }
 .picker-options { display: flex; gap: 8px; flex-wrap: wrap; }

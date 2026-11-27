@@ -36,7 +36,9 @@ tulisanku/              Python package (reusable code)
   gan_model.py          a trained GAN generator behind the same predict() interface as the baselines
   diffusion_model.py    a trained diffusion model behind the same predict() interface (DDIM sampling)
   adapt.py              per-person fine-tuning, anchoring and cleanup at generation time
-  studio.py             the app's AI options: versions, style strength, i/j dot repair
+  studio.py             the app's AI options: versions, style strength, i/j dot repair, audit-and-fix
+  traits.py             "what the AI saw": slant, pen width, x-height, width vs. NIST writers; nearest font
+  handwriting_stats.json typical character heights + trait percentiles of NIST writers (scripts/handwriting_stats.py)
   scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier labels)
   font.py               glyph images -> traced, smoothed outlines -> TrueType / WOFF2 font, with design settings
   models/
@@ -60,7 +62,8 @@ scripts/
   train_diffusion.py    few-shot diffusion model (sized for a 4 GB GPU)
   evaluate_adaptation.py fine-tuning / cleanup variants, with cross-validation over people
   style_stats.py        average GAN style code of NIST writers (for the style-strength slider and versions)
-  evaluate_studio.py    versions, style strength and dot repair, scored like the GAN
+  handwriting_stats.py  typical character heights and trait percentiles of NIST writers
+  evaluate_studio.py    versions, style strength, dot repair, audit (--size: fonts without a capital)
   evaluate_scan.py      photo readers on simulated phone photos of real handwriting
   make_font.py          a few drawn letters -> generated alphabet -> .ttf + preview
 webapp/
@@ -114,18 +117,22 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
 
 ```bash
 .venv/Scripts/python scripts/style_stats.py      # once: enables the style-strength slider and the versions
+# once, recommended: an independent classifier for the quality check, so the evaluation judge never makes app choices
+.venv/Scripts/python scripts/train_classifier.py --checkpoint checkpoints/audit_classifier.pt --seed 1 --width 48
 .venv/Scripts/python webapp/server.py            # http://localhost:8001, plus an address for phones on the same Wi-Fi
 .venv/Scripts/python webapp/server.py --share    # temporary public link (needs cloudflared, see below)
 ```
 
-1. **Letters**: draw at least 5 characters (including a capital, which sets the size of the
-   font), or upload a photo: letters on any paper (our character classifier labels them; type
-   what you wrote to label them exactly) or the printable sheet (`/sheet.pdf`). Check the
-   letters found in the photo, fix labels, and generate.
-2. **Studio**: type in the preview box, pick one of the AI's versions (diffusion samples when
-   `checkpoints/diffusion_ganstyle/ema_030000.pt` exists, otherwise GAN variations) or single
-   letters from them, and shape the font with sliders: weight, slant, spacing, smoothness and
-   style strength (plainer <-> more like you).
+1. **Letters**: draw one or more characters (five or more match you better; a capital sets the
+   size exactly, otherwise it is estimated), or upload a photo: letters on any paper (our
+   character classifier labels them; type what you wrote to label them exactly) or the
+   printable sheet (`/sheet.pdf`). Check the letters found in the photo, fix labels, and generate.
+2. **Studio**: "what the AI saw" (slant, pen width, proportions compared with NIST writers, and
+   the most similar existing font); the AI's versions (diffusion samples when
+   `checkpoints/diffusion_ganstyle/ema_030000.pt` exists, otherwise GAN variations), as a whole
+   or letter by letter; a quality check that reads back every AI letter and swaps unreadable ones
+   for a version that reads correctly; and sliders: weight, slant, spacing, smoothness, bounce
+   and style strength (plainer <-> more like you).
 3. **Specimen**: the font's showcase page (alphabet, sizes, pangrams), saved as an image.
 4. **Download** the `.ttf` (to install) or `.woff2` (for websites).
 

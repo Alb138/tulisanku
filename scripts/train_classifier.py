@@ -5,7 +5,12 @@ Validation:    font and NIST validation splits, checked after every epoch.
 Test (once, at the end): held-out fonts, NIST high-school writers, drawn handwriting.
 
 Writes checkpoints/classifier.pt (best validation epoch), outputs/results/classifier.json
-and outputs/figures/classifier_curves.png.
+and outputs/figures/classifier_curves.png (named after --checkpoint).
+
+A second, independent classifier for the app's quality check (the "audit"):
+  --checkpoint checkpoints/audit_classifier.pt --seed 1 --width 48
+The audit picks letters the classifier can read; scoring those letters with the same
+classifier would flatter them, so the evaluation judge (classifier.pt) never makes app choices.
 
 The training loop, step by step (see `train_one_epoch`):
   1. take a batch of glyphs and move it to the GPU
@@ -90,8 +95,11 @@ def main():
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/classifier.pt"))
+    parser.add_argument("--seed", type=int, default=0, help="weights, augmentation and batch order")
+    parser.add_argument("--width", type=int, default=32, help="channels of the first layer")
     args = parser.parse_args()
-    torch.manual_seed(0)
+    torch.manual_seed(args.seed)
+    name = args.checkpoint.stem
 
     fonts_train, fm_train, _ = load_fonts("train", caps_only=False)
     nist_train, nm_train, _ = load_handwriting("nist", "train")
@@ -99,7 +107,7 @@ def main():
     val = {"fonts": load_fonts("val", caps_only=False)[:2], "NIST": load_handwriting("nist", "val")[:2]}
     print(f"{train.n_samples:,} training glyphs, {len(train)} batches per epoch, device: {DEVICE}")
 
-    model = CharClassifier().to(DEVICE)
+    model = CharClassifier(width=args.width).to(DEVICE)
     print(f"{sum(p.numel() for p in model.parameters()):,} parameters")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05)
     # Warm up, then slowly lower the learning rate: big steps early, careful steps at the end.
@@ -112,14 +120,15 @@ def main():
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs + 1):
         start = time.time()
-        loss, train_acc = train_one_epoch(model, train, optimizer, scheduler, scaler, loss_fn, seed=epoch)
+        loss, train_acc = train_one_epoch(model, train, optimizer, scheduler, scaler, loss_fn, seed=epoch + 1000 * args.seed)
         val_acc = {name: accuracy(model, *data)["exact"] for name, data in val.items()}
         score = float(np.mean(list(val_acc.values())))
         history.append({"epoch": epoch, "loss": loss, "train_acc": train_acc, **{f"val_{k}": v for k, v in val_acc.items()}})
         saved = ""
         if score > best:
             best = score
-            torch.save({"model": model.state_dict(), "epoch": epoch, "val": val_acc}, args.checkpoint)
+            torch.save({"model": model.state_dict(), "epoch": epoch, "val": val_acc, "width": args.width,
+                        "seed": args.seed}, args.checkpoint)
             saved = "  <- best so far, saved"
         print(f"epoch {epoch:2d}  loss {loss:.3f}  train acc {train_acc:.3f}  "
               f"val fonts {val_acc['fonts']:.3f}  val NIST {val_acc['NIST']:.3f}  ({time.time() - start:.0f}s){saved}",
@@ -144,14 +153,14 @@ def main():
     Path("outputs/results").mkdir(parents=True, exist_ok=True)
     Path("outputs/figures").mkdir(parents=True, exist_ok=True)
     json.dump({"history": history, "test": test_acc, "top_confusions": [[a, b, n] for (a, b), n in top]},
-              open("outputs/results/classifier.json", "w"), indent=2)
+              open(f"outputs/results/{name}.json", "w"), indent=2)
     epochs = [h["epoch"] for h in history]
     plt.figure(figsize=(6, 4))
     plt.plot(epochs, [h["train_acc"] for h in history], label="train (augmented)")
     plt.plot(epochs, [h["val_fonts"] for h in history], label="val fonts")
     plt.plot(epochs, [h["val_NIST"] for h in history], label="val NIST")
     plt.xlabel("epoch"); plt.ylabel("accuracy"); plt.legend(); plt.grid(alpha=0.3); plt.tight_layout()
-    plt.savefig("outputs/figures/classifier_curves.png", dpi=120)
+    plt.savefig(f"outputs/figures/{name}_curves.png", dpi=120)
 
 
 if __name__ == "__main__":

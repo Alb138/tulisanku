@@ -42,13 +42,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tulisanku.adapt import AdaptedGan  # noqa: E402
 from tulisanku.charset import CHAR_TO_INDEX, CHARSET  # noqa: E402
+from tulisanku.data import load_fonts  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
 from tulisanku.font import Design, font_bytes, make_font  # noqa: E402
-from tulisanku.legibility import Reader  # noqa: E402
+from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
 from tulisanku.nist import UPPER, place_writer  # noqa: E402
 from tulisanku.scan import INSET_MM, ScanError, read_freeform, read_sheet  # noqa: E402
 from tulisanku.studio import STRENGTH_LIMITS, Studio, word_image  # noqa: E402
 from tulisanku.template import BOX, PAGE_H, PAGE_W, box_positions  # noqa: E402
+from tulisanku.traits import TYPICAL_HEIGHT, FontMatcher, describe  # noqa: E402
 
 CHECKPOINT = ROOT / "checkpoints" / "gan_style" / "ema_015000.pt"
 STYLE_STATS = CHECKPOINT.parent / "style_stats.pt"  # scripts/style_stats.py
@@ -56,7 +58,8 @@ ADAPTATION = dict(clean=True)  # chosen by 2-fold cross-validation (scripts/eval
 # Versions come from the diffusion model when this file exists (trained with --style-from, so it
 # reads style exactly like the GAN); generation settings from scripts/select_diffusion.py.
 DIFFUSION = dict(checkpoint=ROOT / "checkpoints" / "diffusion_ganstyle" / "ema_030000.pt", guidance=1.0, n_steps=25)
-MIN_LETTERS = 5
+MIN_LETTERS = 1      # the models were trained with 1-8 reference letters; more letters, closer match
+GOOD_LETTERS = 5     # what the page encourages (NIST test writers: style score .614 with 1 letter, .650 with 5)
 SUGGESTED = "AgkR7"  # the five letters used in every experiment: 2 capitals, 2 lowercase, 1 digit
 PREVIEW_WORD = "Handgloves"
 STATIC = Path(__file__).parent / "static"
@@ -75,13 +78,29 @@ fonts = {}     # id -> {"ttf": bytes, "woff2": bytes or None, "family": str, "cr
 model_lock = threading.Lock()  # one generation at a time on the GPU
 _studio = None
 _reader = None
+_matcher = None
 
 
 def reader() -> Reader:
+    """The classifier for the quality check and photo labels: the independent audit classifier
+    when it has been trained, else the evaluation classifier (then audit results must not be
+    scored with that same classifier)."""
     global _reader
     if _reader is None:
-        _reader = Reader()
+        _reader = Reader(AUDIT_CHECKPOINT) if AUDIT_CHECKPOINT.exists() else Reader()
     return _reader
+
+
+def matcher():
+    """Most similar existing font (needs data/processed/fonts_64.*; None without it)."""
+    global _matcher
+    if _matcher is None:
+        try:
+            fonts, _, meta = load_fonts()
+            _matcher = FontMatcher(fonts, meta.family)
+        except FileNotFoundError:
+            _matcher = False
+    return _matcher or None
 
 
 def studio() -> Studio:
@@ -197,7 +216,7 @@ def static_files(name):
 @app.get("/api/config")
 def config():
     s = studio()
-    return jsonify(chars=CHARSET, suggested=SUGGESTED, min_letters=MIN_LETTERS,
+    return jsonify(chars=CHARSET, suggested=SUGGESTED, min_letters=MIN_LETTERS, good_letters=GOOD_LETTERS,
                    versions=[version_info(v, i) for i, v in enumerate(s.versions)],
                    design={k: list(v) for k, v in Design.LIMITS.items()},
                    strength=list(STRENGTH_LIMITS) if s.has_strength else None)
@@ -267,14 +286,15 @@ def generate():
     if not isinstance(drawings, dict) or any(c not in CHAR_TO_INDEX for c in drawings):
         abort(400, "glyphs must map characters (0-9, A-Z, a-z) to drawings")
     if len(drawings) < MIN_LETTERS:
-        abort(400, f"draw at least {MIN_LETTERS} characters")
-    if not any(c in UPPER for c in drawings):
-        abort(400, "draw at least one capital letter - it sets the size of the whole font")
+        abort(400, "draw at least one character")
     ink = {c: decode_drawing(url) for c, url in drawings.items()}
-    placed = place_writer(ink)
+    # Without a capital letter, the size of the font is estimated from how tall the drawn
+    # characters usually are compared with capitals (NIST writers, tulisanku/traits.py).
+    placed = place_writer(ink, typical=TYPICAL_HEIGHT)
     if placed is None or placed[1].sum() < MIN_LETTERS:
-        abort(400, "some drawings were empty - draw each character clearly")
+        abort(400, "the drawings were empty - draw each character clearly")
     images, drawn = placed
+    have_capital = any(c in UPPER for c, d in zip(CHARSET, drawn) if d)
 
     t0 = time.time()
     with model_lock:
@@ -285,8 +305,12 @@ def generate():
     session_id = secrets.token_hex(8)
     sessions[session_id] = {"studio": session, "family": family, "created": time.time()}
     font = new_font(glyphs, family, Design())
+    saw = {"traits": describe(images, drawn, have_capital), "size_estimated": not have_capital}
+    if matcher() is not None:
+        name, font_glyphs = matcher().nearest(images, drawn)
+        saw["nearest"] = {"name": name, "preview": png_url(word_image(font_glyphs, PREVIEW_WORD))}
     return jsonify(session=session_id, drawn={c: bool(d) for c, d in zip(CHARSET, drawn)},
-                   font=font, seconds=round(time.time() - t0, 1))
+                   font=font, saw=saw, seconds=round(time.time() - t0, 1))
 
 
 @app.post("/api/session/<session_id>/versions")
@@ -305,21 +329,38 @@ def versions(session_id):
     return jsonify(versions=out)
 
 
+def choices(body) -> tuple:
+    """The person's choices from a request: (default version, picks {char: version}, strength, design)."""
+    versions = studio().versions
+    default = body.get("default", "gan")
+    picks = body.get("picks") or {}
+    if default not in versions or not isinstance(picks, dict) \
+            or any(c not in CHAR_TO_INDEX or v not in versions for c, v in picks.items()):
+        abort(400, "unknown version")
+    return default, picks, strength_of(body), Design.from_dict(body.get("design"))
+
+
 @app.post("/api/session/<session_id>/font")
 def session_font(session_id):
     """The font for the current choices: {default: version, picks: {char: version}, strength, design, name}."""
     entry = get_session(session_id)
     body = request.get_json(force=True, silent=True) or {}
-    s = studio()
-    default = body.get("default", "gan")
-    picks = body.get("picks") or {}
-    if default not in s.versions or not isinstance(picks, dict) \
-            or any(c not in CHAR_TO_INDEX or v not in s.versions for c, v in picks.items()):
-        abort(400, "unknown version")
+    default, picks, strength, design = choices(body)
     with model_lock:
-        glyphs = s.compose(entry["studio"], picks, default, strength_of(body))
+        glyphs = studio().compose(entry["studio"], picks, default, strength)
     family = family_name(body.get("name", entry["family"]))
-    return jsonify(font=new_font(glyphs, family, Design.from_dict(body.get("design"))))
+    return jsonify(font=new_font(glyphs, family, design))
+
+
+@app.post("/api/session/<session_id>/audit")
+def session_audit(session_id):
+    """Quality check of every AI-written character in the font for the current choices; failing
+    characters are swapped for a version that passes (returned as new picks)."""
+    entry = get_session(session_id)
+    default, picks, strength, design = choices(request.get_json(force=True, silent=True) or {})
+    with model_lock:
+        result = studio().audit(entry["studio"], reader(), picks, default, strength, design)
+    return jsonify(result)
 
 
 @app.get("/api/font/<font_id>.<ext>")
@@ -354,6 +395,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print("Loading the models...", flush=True)
     s = studio()
+    print(f"  quality check / photo labels: {reader().checkpoint.name}")
+    print(f"  most similar font: {'ready' if matcher() else 'not available (no font dataset)'}")
     print(f"  versions: {', '.join(s.versions)}  ({'diffusion model' if s.diffusion else 'GAN variations'})")
     print(f"\n  On this laptop:          http://localhost:{args.port}")
     print(f"  On phones (same Wi-Fi):  http://{lan_address()}:{args.port}\n", flush=True)

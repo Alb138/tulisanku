@@ -12,6 +12,7 @@ const SLIDERS = [
   ["slant", "Slant", 1, "lean left", "lean right", 0],
   ["spacing", "Spacing", 0.05, "tighter", "looser", 1],
   ["smooth", "Smoothness", 0.1, "natural", "smoother", 1],
+  ["bounce", "Bounce", 0.05, "steady", "bouncy", 0],
   ["strength", "Style strength (AI)", 0.05, "plainer", "more you", 1],
 ];
 const WATERFALL = [12, 16, 24, 36, 48, 72];
@@ -23,7 +24,20 @@ const drawn = {};                     // char -> PNG data URL
 // The studio: what the font is built from, sent with every rebuild.
 let session = null, drawnFlags = {}, font = null, face = null, versions = {};
 let choice = { default: "gan", picks: {}, strength: 1, design: {} };
-let rebuildTimer = null, rebuildTicket = 0, versionsTicket = 0, pickerChar = null;
+let rebuildTimer = null, rebuildTicket = 0, versionsTicket = 0, auditTicket = 0, pickerChar = null;
+let flagged = {};                      // char -> reason, from the last quality check
+
+// How ready a set of letters is: at least config.min_letters; more letters and a capital help.
+function readiness(chars) {
+  const n = chars.length, hasCapital = chars.some((c) => /[A-Z]/.test(c));
+  const ready = n >= config.min_letters;
+  let hint;
+  if (!ready) hint = "Draw at least one character to generate your font.";
+  else if (n < config.good_letters) hint = `Ready! ${config.good_letters - n} more letter${config.good_letters - n === 1 ? "" : "s"} would make the font closer to your handwriting.`;
+  else hint = "Ready! Drawing more letters makes the font even closer to your handwriting.";
+  if (ready && !hasCapital) hint += " No capital yet: the font's size will be estimated (a capital makes it exact).";
+  return { ready, hint };
+}
 
 function describe(c) {
   if (/[0-9]/.test(c)) return "digit";
@@ -107,14 +121,10 @@ function nextUndrawn() {
 
 function updateCount() {
   const n = Object.keys(drawn).length;
-  const hasCapital = Object.keys(drawn).some((c) => /[A-Z]/.test(c));
   $("count").textContent = `${n} of ${config.chars.length} drawn`;
-  const ready = n >= config.min_letters && hasCapital;
+  const { ready, hint } = readiness(Object.keys(drawn));
   $("generate").disabled = !ready;
-  $("generate-hint").textContent = ready
-    ? "Ready! Drawing more letters makes the font closer to your handwriting."
-    : n < config.min_letters ? `Draw ${config.min_letters - n} more to generate your font.`
-      : "Draw at least one capital letter - it sets the size of the whole font.";
+  $("generate-hint").textContent = hint;
   $("strip").replaceChildren(...Object.entries(drawn).map(([c, png]) => {
     const img = document.createElement("img");
     img.src = png; img.alt = c; img.title = `Redraw ${c}`;
@@ -143,7 +153,9 @@ async function generateFont(backTo) {  // send the letters in `drawn`; on failur
     const data = await api("/api/generate", { name: $("name").value, glyphs: drawn });
     session = data.session; drawnFlags = data.drawn;
     choice.default = "gan"; choice.picks = {};       // new letters -> new versions; design and strength stay
-    versions = {};
+    versions = {}; flagged = {};
+    renderSaw(data.saw);
+    $("audit-text").textContent = "The quality check runs once the versions are ready…";
     await applyFont(data.font);
     renderVersions();
     showOnly("result");
@@ -252,12 +264,9 @@ function renderLetters() {
     return b;
   }));
   const used = scanned.filter((s) => s.use && valid(s.char));
-  const hasCapital = used.some((s) => /[A-Z]/.test(s.char));
-  const ready = used.length >= config.min_letters && hasCapital;
+  const { ready, hint } = readiness(used.map((s) => s.char));
   $("review-generate").disabled = !ready;
-  $("review-hint").textContent = ready ? `${used.length} different characters will be used.`
-    : used.length < config.min_letters ? `Use at least ${config.min_letters} different characters (now ${used.length}), or add more by drawing.`
-      : "Include at least one capital letter - it sets the size of the whole font - or draw one.";
+  $("review-hint").textContent = ready ? `${used.length} different character${used.length === 1 ? "" : "s"} will be used. ${hint.replace(/^Ready! /, "")}` : hint;
 }
 
 function takeScanned() {              // the checked letters become the person's letters
@@ -292,8 +301,9 @@ function renderGrid() {
     const tile = document.createElement("button");
     const ai = !drawnFlags[c];
     const picked = choice.picks[c] && choice.picks[c] !== choice.default;
-    tile.className = `tile${ai ? " ai" : ""}${picked ? " picked" : ""}${c === pickerChar ? " open" : ""}`;
-    tile.title = ai ? `${c} (written by AI) - tap to choose another version or draw it` : `${c} (drawn by you) - tap to redraw`;
+    tile.className = `tile${ai ? " ai" : ""}${picked ? " picked" : ""}${c === pickerChar ? " open" : ""}${flagged[c] ? " flag" : ""}`;
+    tile.title = ai ? `${c} (written by AI)${flagged[c] ? `, ${flagged[c]}` : ""} - tap to choose another version or draw it`
+      : `${c} (drawn by you) - tap to redraw`;
     const img = document.createElement("img");
     img.src = font.glyphs[c]; img.alt = c;
     tile.append(img);
@@ -325,7 +335,7 @@ function renderVersions() {
     card.append(label);
     card.onclick = () => {
       choice.default = v.name; choice.picks = {};
-      renderVersions(); closePicker(); scheduleRebuild(0);
+      renderVersions(); closePicker(); scheduleRebuild(0); runAudit();
     };
     return card;
   }));
@@ -342,9 +352,70 @@ async function loadVersions() {
     $("versions-status").textContent = "";
     renderVersions();
     if (pickerChar) openPicker(pickerChar);
+    runAudit();
   } catch (e) {
     if (ticket === versionsTicket) $("versions-status").textContent = `(${e.message})`;
   }
+}
+
+// ---------- quality check: the AI reads back every letter it wrote ----------
+
+async function runAudit() {
+  if (!session) return;
+  const ticket = ++auditTicket;
+  $("audit-text").textContent = "Checking every letter the AI wrote…";
+  $("audit-again").disabled = true;
+  try {
+    const sent = JSON.stringify(choice.picks) + choice.default;
+    const data = await api(`/api/session/${session}/audit`, { ...choice });
+    if (ticket !== auditTicket) return;
+    $("audit-again").disabled = false;
+    if (JSON.stringify(choice.picks) + choice.default !== sent) return;   // the person changed something meanwhile
+    flagged = Object.fromEntries(data.flagged.map((f) => [f.char, f.reason]));
+    const parts = [document.createTextNode(`Checked all ${data.checked} letters the AI wrote. `)];
+    const charButton = (c, text) => {
+      const b = document.createElement("button");
+      b.className = "linkish"; b.textContent = text; b.onclick = () => openPicker(c);
+      return b;
+    };
+    if (data.fixed.length) {
+      parts.push(document.createTextNode(`Swapped ${data.fixed.length} for a clearer version: `));
+      data.fixed.forEach((f, i) => parts.push(charButton(f.char, f.char), document.createTextNode(i < data.fixed.length - 1 ? ", " : ". ")));
+    }
+    if (data.flagged.length) {
+      parts.push(document.createTextNode("Still hard to read: "));
+      data.flagged.forEach((f, i) => parts.push(charButton(f.char, `${f.char} (${f.reason})`),
+        document.createTextNode(i < data.flagged.length - 1 ? ", " : " - tap one to pick another version or draw it.")));
+    }
+    if (!data.fixed.length && !data.flagged.length) parts.push(document.createTextNode("✓ Every letter reads correctly."));
+    $("audit-text").replaceChildren(...parts);
+    if (data.fixed.length) { choice.picks = data.picks; scheduleRebuild(0); } else renderGrid();
+  } catch (e) {
+    if (ticket === auditTicket) { $("audit-again").disabled = false; $("audit-text").textContent = `Quality check failed: ${e.message}`; }
+  }
+}
+$("audit-again").onclick = runAudit;
+
+// ---------- what the AI saw ----------
+
+function renderSaw(saw) {
+  $("traits").replaceChildren(...saw.traits.map((t) => {
+    const row = document.createElement("div");
+    row.className = "trait";
+    row.innerHTML = `<span class="trait-label"></span><strong></strong><span class="note"></span>`;
+    row.children[0].textContent = t.label;
+    row.children[1].textContent = t.words;
+    row.children[2].textContent = t.compared || (t.letters < 3 ? `from ${t.letters} letter${t.letters === 1 ? "" : "s"}` : "");
+    if (t.percentile !== undefined) row.title = `${t.percentile}% of NIST writers have a lower value`;
+    return row;
+  }));
+  $("nearest").hidden = !saw.nearest;
+  if (saw.nearest) {
+    $("nearest-name").textContent = saw.nearest.name;
+    $("nearest-preview").src = saw.nearest.preview;
+    $("nearest-preview").alt = `${saw.nearest.name} preview`;
+  }
+  $("size-note").hidden = !saw.size_estimated;
 }
 
 function openPicker(c) {
@@ -363,6 +434,7 @@ function openPicker(c) {
     b.append(img, label);
     b.onclick = () => {
       if (v.name === choice.default) delete choice.picks[c]; else choice.picks[c] = v.name;
+      delete flagged[c];               // the person chose: "Check again" re-checks it
       openPicker(c); scheduleRebuild(0);
     };
     return b;

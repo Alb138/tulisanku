@@ -92,10 +92,23 @@ def ink_box(ink: np.ndarray, threshold: int = 128):
     return rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
 
 
-def place_writer(glyphs: dict, stats=None) -> tuple:
+def capital_height(crops: dict, typical: dict = None):
+    """The writer's capital height in pixels: the median height of their capitals. Without
+    capitals (the app allows that) and with `typical` ({char: usual height / capital height},
+    tulisanku.traits.TYPICAL_HEIGHT): the median of height / typical height over their letters.
+    None if it cannot be told."""
+    caps = [c.shape[0] for ch, c in crops.items() if ch in UPPER]
+    if caps:
+        return float(np.median(caps))
+    estimates = [c.shape[0] / typical[ch] for ch, c in crops.items() if typical and typical.get(ch)]
+    return float(np.median(estimates)) if estimates else None
+
+
+def place_writer(glyphs: dict, stats=None, typical: dict = None) -> tuple:
     """Turn one writer's {char: ink scan} into ([62, 64, 64] images, [62] mask).
 
-    `stats` (optional Counter) counts the cleaning steps applied.
+    `stats` (optional Counter) counts the cleaning steps applied. `typical`: see capital_height
+    (without it, a writer with no capital letters gives None, as for the datasets).
     """
     crops = {}
     for char, ink in glyphs.items():
@@ -106,13 +119,18 @@ def place_writer(glyphs: dict, stats=None) -> tuple:
         if box is not None:
             top, bottom, left, right = box
             crops[char] = ink[top:bottom, left:right]
-    caps = [c.shape[0] for ch, c in crops.items() if ch in UPPER]
-    if not caps:
+    cap = capital_height(crops, typical)
+    if cap is None:
         return None
     canvas = SIZE * SUPERSAMPLE
-    scale = CAP_HEIGHT * SUPERSAMPLE / np.median(caps)
+    scale = CAP_HEIGHT * SUPERSAMPLE / cap
     xh = [c.shape[0] for ch, c in crops.items() if ch in X_HEIGHT_LETTERS]
-    x_height = (np.median(xh) if xh else 0.6 * np.median(caps)) * scale
+    if xh:
+        x_height = np.median(xh) * scale
+    elif typical:
+        x_height = np.median([typical[c] for c in X_HEIGHT_LETTERS]) * CAP_HEIGHT * SUPERSAMPLE
+    else:
+        x_height = 0.6 * cap * scale
     baseline = BASELINE_ROW * SUPERSAMPLE
 
     images = np.zeros((len(CHARSET), SIZE, SIZE), np.uint8)
