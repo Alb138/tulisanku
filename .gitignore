@@ -20,3 +20,6 @@ checkpoints/
 
 # Downloaded helper programs (e.g. cloudflared.exe)
 tools/
+
+# Upload bundle for Kaggle (rebuilt by scripts/make_kaggle_bundle.py)
+kaggle_upload/

@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from .models.gan import Generator
+from .precision import amp_dtype
 
 
 class GanModel:
@@ -23,7 +24,7 @@ class GanModel:
         self.content = torch.as_tensor(content_bank, dtype=torch.float32, device=self.device)
 
     def _autocast(self):
-        return torch.autocast(self.device, dtype=torch.bfloat16, enabled=self.bf16 and self.device == "cuda")
+        return torch.autocast(self.device, dtype=amp_dtype(self.device), enabled=self.bf16 and self.device == "cuda")
 
     @torch.no_grad()
     def style_code(self, ref_images) -> torch.Tensor:

@@ -20,6 +20,11 @@ U-Net's own encoder was still ignoring the references at 10k steps (style score 
 the noise" barely rewards getting a glyph's overall shape right, and that is where style shows.
 With --resume, pass the same --style-from again.
 
+Precision: bfloat16 on Ampere-or-newer GPUs (the laptop), float16 with a gradient scaler on
+older ones (Kaggle's T4 / P100), see tulisanku/precision.py. --max-hours stops cleanly (with
+a validation, an EMA checkpoint and last.pt) before a time limit such as a Kaggle session's.
+The full-size model, for a GPU with more memory (Kaggle):  --channels 64 128 192 256 --blocks 2
+
 Outputs: <out>/last.pt (for --resume, every --sample-every steps), <out>/ema_<step>.pt,
 outputs/<run>/samples/step_<step>.png, outputs/results/<run>_history.json  (<run> = name of --out)
 """
@@ -42,6 +47,7 @@ from tulisanku.evaluation import evaluate  # noqa: E402
 from tulisanku.fewshot_data import FewShotBatches  # noqa: E402
 from tulisanku.legibility import Reader  # noqa: E402
 from tulisanku.models.diffusion import Diffusion, UNet  # noqa: E402
+from tulisanku.precision import amp_dtype  # noqa: E402
 from tulisanku.style import StyleGallery, StyleJudge  # noqa: E402
 
 DEVICE = "cuda"
@@ -67,9 +73,14 @@ def main():
     parser.add_argument("--val-writers", type=int, default=100)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/diffusion"))
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--max-hours", type=float, default=None, help="stop cleanly after this many hours")
     args = parser.parse_args()
     torch.manual_seed(0)
     torch.backends.cudnn.benchmark = True
+    deadline = time.time() + args.max_hours * 3600 if args.max_hours else None
+    dtype = amp_dtype(DEVICE)
+    scaler = torch.amp.GradScaler(DEVICE, enabled=dtype == torch.float16)  # only float16 needs it
+    print(f"GPU: {torch.cuda.get_device_name(0)}, mixed precision: {str(dtype).split('.')[-1]}", flush=True)
 
     fonts, font_mask, font_meta = load_fonts("train")
     nist, nist_mask, _ = load_handwriting("nist", "train")
@@ -100,6 +111,8 @@ def main():
         ck = torch.load(args.out / "last.pt", map_location=DEVICE)
         unet.load_state_dict(ck["unet"]); unet_ema.load_state_dict(ck["unet_ema"])
         opt.load_state_dict(ck["opt"]); schedule.load_state_dict(ck["schedule"])
+        if "scaler" in ck:
+            scaler.load_state_dict(ck["scaler"])
         start, history = ck["step"], ck["history"]
         print(f"resumed from step {start}", flush=True)
 
@@ -128,16 +141,18 @@ def main():
         noise = torch.randn_like(x0)
         x_t = diffusion.add_noise(x0, t, noise)
         # 2. predict the noise (style hidden for p_uncond of the examples, for guidance later)
-        with torch.autocast(DEVICE, dtype=torch.bfloat16):
+        with torch.autocast(DEVICE, dtype=dtype):
             style = unet.style_embedding(refs, ref_mask)
             drop = torch.rand(len(x0), device=DEVICE) < args.p_uncond
             style = torch.where(drop[:, None], unet.null_style.to(style.dtype).expand_as(style), style)
             pred = unet(x_t, t, content, style)
         loss = F.mse_loss(pred.float(), noise)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        scaler.scale(loss).backward()   # with bfloat16 the scaler is off: plain loss.backward()
+        scaler.unscale_(opt)            # clip the real (unscaled) gradients
         torch.nn.utils.clip_grad_norm_(unet.parameters(), 1.0)
-        opt.step()
+        scaler.step(opt)
+        scaler.update()
         schedule.step()
         # 3. EMA
         with torch.no_grad():
@@ -150,9 +165,10 @@ def main():
             print(f"step {step:6d}  noise-prediction loss {np.mean(losses):.4f}  "
                   f"({rate:.1f} steps/s, ~{(args.steps - step) / rate / 60:.0f} min left)", flush=True)
             t0, losses = time.time(), []
-        if step % args.sample_every == 0:
+        stopping = deadline is not None and time.time() > deadline
+        if step % args.sample_every == 0 or stopping:
             sample_sheet(ema_model, show, samples_dir / f"step_{step:06d}.png", step)
-        if step % args.eval_every == 0 or step == args.steps:
+        if step % args.eval_every == 0 or step == args.steps or stopping:
             r = evaluate(ema_model, val_images[:n_val], val_mask[:n_val], k=5, trials=1, reader=reader, style=val_gallery)
             scores = {m: float(r[m].mean()) for m in ["l1", "ssim", "iou", "legible", "legible_merged",
                                                       "style_top1", "style_pct"]}
@@ -163,10 +179,13 @@ def main():
                         "step": step, "val": scores, "style_from": str(args.style_from)}, args.out / f"ema_{step:06d}.pt")
             Path("outputs/results").mkdir(parents=True, exist_ok=True)
             json.dump(history, open(f"outputs/results/{run}_history.json", "w"), indent=2)
-        if step % args.sample_every == 0 or step == args.steps:  # resume point
+        if step % args.sample_every == 0 or step == args.steps or stopping:  # resume point
             torch.save({"unet": unet.state_dict(), "unet_ema": unet_ema.state_dict(), "opt": opt.state_dict(),
-                        "schedule": schedule.state_dict(), "step": step, "history": history, "config": config,
-                        "content_bank": save_bank}, args.out / "last.pt")
+                        "schedule": schedule.state_dict(), "scaler": scaler.state_dict(), "step": step,
+                        "history": history, "config": config, "content_bank": save_bank}, args.out / "last.pt")
+        if stopping:
+            print(f"stopped at step {step} after {args.max_hours} h (--max-hours); continue with --resume", flush=True)
+            break
 
 
 if __name__ == "__main__":

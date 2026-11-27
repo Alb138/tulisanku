@@ -104,6 +104,12 @@ Training and evaluation (after the NIST and drawn datasets are built):
                                                                    # ~3.5 h; add --resume after an interruption
 ```
 
+The full-size diffusion model (23.9 M parameters, ~6.4 GB of GPU memory) is trained on Kaggle:
+`scripts/make_kaggle_bundle.py` packs code, processed fonts/NIST data and checkpoints (never the
+drawings people made for us) into `kaggle_upload/tulisanku-kaggle.zip`; upload it as a private
+dataset and run `notebooks/02_train_diffusion_kaggle.ipynb` with a GPU (float16 on Kaggle's
+T4/P100, bfloat16 on newer GPUs: `tulisanku/precision.py`).
+
 Making a font from a drawn session (5 letters in, 62 characters + basic punctuation out):
 
 ```bash

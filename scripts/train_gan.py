@@ -66,9 +66,13 @@ def sample_sheet(model, writers, path, step):
 
 
 def sample_writers(val_images, val_mask):
-    """Fixed writers for the sample sheets: 4 unseen NIST writers + 4 drawn sessions (incl. the team's)."""
-    drawn, drawn_mask, drawn_meta = load_handwriting("drawn")
+    """Fixed writers for the sample sheets: 4 unseen NIST writers + 4 drawn sessions (incl. the team's).
+    Without the drawn dataset (e.g. on Kaggle: the drawings stay on the team's laptop), 8 NIST writers."""
     show = [(f"NIST val {i}", np.asarray(val_images[i]), val_mask[i]) for i in range(4)]
+    try:
+        drawn, drawn_mask, drawn_meta = load_handwriting("drawn")
+    except FileNotFoundError:
+        return show + [(f"NIST val {i}", np.asarray(val_images[i]), val_mask[i]) for i in range(4, 8)]
     for session in ["27dddc07", *drawn_meta.session[drawn_meta.writer != "team-1"][:3]]:
         i = int(drawn_meta.index[drawn_meta.session == session][0])
         show.append((f"drawn {session}", np.asarray(drawn[i]), drawn_mask[i]))

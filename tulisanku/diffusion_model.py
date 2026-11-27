@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from .models.diffusion import Diffusion, UNet
+from .precision import amp_dtype
 
 
 class DiffusionModel:
@@ -28,7 +29,7 @@ class DiffusionModel:
         self.n_steps, self.guidance, self.seed = n_steps, guidance, seed
 
     def _autocast(self):
-        return torch.autocast(self.device, dtype=torch.bfloat16, enabled=self.device == "cuda")
+        return torch.autocast(self.device, dtype=amp_dtype(self.device), enabled=self.device == "cuda")
 
     @torch.no_grad()
     def _sample(self, style: torch.Tensor, seed: int) -> np.ndarray:
