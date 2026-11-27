@@ -32,9 +32,10 @@
 import numpy as np
 import torch
 import torch.nn.functional as F
-from scipy.ndimage import affine_transform, binary_dilation, distance_transform_edt, zoom
+from scipy.ndimage import affine_transform, binary_dilation
 
 from .charset import CHARSET
+from .font import thicken
 from .gan_model import GanModel
 from .models.gan import Discriminator
 from .nist import BASELINE_ROW, clean_scan
@@ -114,14 +115,6 @@ def scale_glyph(img, s: float):
     return affine_transform(img, np.diag([1 / s, 1 / s]), offset=center - center / s, order=1)
 
 
-def thicken(img, delta: float, up: int = 4):
-    """Move the stroke edges outwards by delta pixels (negative = thinner), anti-aliased."""
-    ink = zoom(img, up, order=1) > THRESHOLD
-    sdf = distance_transform_edt(ink) - distance_transform_edt(~ink)  # > 0 inside the ink
-    big = (sdf > -delta * up).astype(np.float32)
-    return big.reshape(img.shape[0], up, img.shape[1], up).mean(axis=(1, 3))
-
-
 def calibration(generated_refs, real_refs, ref_idx, per_group: bool = True, deltas=np.linspace(-1, 1.5, 11)):
     """Size factor per group [digits, capitals, lowercase] and thickness delta (pixels) that
     make the generated reference letters match the real ones. per_group=False: one factor."""
@@ -150,6 +143,7 @@ class AdaptedGan(GanModel):
 
     cache: pass the same dict to variants that share fine-tuning settings and differ only in
     post-processing, so each person is fine-tuned once instead of once per variant."""
+    bf16 = False  # full precision, as in every adaptation experiment
 
     def __init__(self, checkpoint, steps: int = 0, part: str = "decoder", lr: float = 1e-4,
                  anchor: float = 0.0, critic=None, critic_weight: float = 0.1,
@@ -201,6 +195,10 @@ class AdaptedGan(GanModel):
             scales, delta = calibration(pred_refs, np.asarray(ref_images) / 255, ref_idx, self.calibrate == "group")
             self.last = {"scale (digits, capitals, lowercase)": scales.round(2).tolist(), "thicken px": delta}
             pred = apply_calibration(pred, target_idx, scales, delta)
+        return self.postprocess(pred, target_idx)
+
+    def postprocess(self, pred, target_idx):
+        """The chosen clean-up / sharpening of generated glyphs [m, 64, 64] (ink 0..1)."""
         if self.clean:
             pred = np.stack([clean_glyph(p, CHARSET[c]) for p, c in zip(pred, target_idx)])
         if self.sharpen:

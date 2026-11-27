@@ -1,0 +1,174 @@
+"""TULISANKU studio: one person's letters -> AI versions -> the alphabet the font is built from.
+
+A session keeps, in memory only, the person's 64x64 letters and their style code. The app
+can then make more versions and rebuild the font when a slider moves, without the drawings.
+
+Versions (alternative alphabets to choose from, whole or letter by letter):
+  "gan"          the GAN's alphabet: fast, and the version evaluated most
+  "diffusion-N"  the diffusion model's alphabet from noise seed N. Each seed is a different,
+                 equally plausible way to write the missing letters in the same style.
+  "gan-N"        without a usable diffusion model: the GAN with the person's style code blended
+                 half-way towards the N-th most similar NIST writer's code. Random nudges barely
+                 changed the letters (the generator ignores most directions of its 256-number
+                 code); real writers' codes lie in the directions it does use.
+Every version is cleaned the same way as the evaluated GAN (specks and haze removed).
+
+Dots of i and j: the GAN often draws them faint (it is unsure where exactly the dot goes),
+and faint ink is lost when outlines are traced at half intensity (and by the clean-up). So in
+every AI-written i/j, a faint dot above the stem is strengthened, or a round dot is added if
+there is none (restore_dot). Measured on NIST validation writers by scripts/evaluate_studio.py.
+
+Style strength s (the AI slider): code = mean + s * (code - mean), where mean is the average
+style code of NIST training writers (scripts/style_stats.py). s < 1 moves the AI letters
+towards average handwriting (plainer); s > 1 exaggerates what makes the person's handwriting
+theirs. The letters the person drew are never changed.
+"""
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+from scipy import ndimage
+
+from .adapt import AdaptedGan
+from .charset import CHARSET
+from .diffusion_model import DiffusionModel
+
+ALL = np.arange(len(CHARSET))
+STRENGTH_LIMITS = (0.5, 1.3)  # at 1.5 strokes broke up and legibility fell (0.88 -> 0.68 on a test writer)
+N_VERSIONS = 3          # alternatives besides "gan"
+BLEND = 0.5             # "gan-N" fallback versions: how far towards the similar writer's code
+
+
+@dataclass
+class Session:
+    images: np.ndarray   # [62, 64, 64] uint8, ink = 255: the person's letters (place_writer format)
+    drawn: np.ndarray    # [62] bool: which characters the person drew
+    code: torch.Tensor   # [1, style_dim] GAN style code read from the drawn letters
+    created: float = field(default_factory=time.time)
+    cache: dict = field(default_factory=dict)  # (version, strength) -> [62, 64, 64] float16 AI alphabet
+
+
+class Studio:
+    def __init__(self, gan: AdaptedGan, diffusion: DiffusionModel = None, style_stats: Path = None,
+                 restore_dots: bool = True):
+        self.gan = gan
+        self.restore_dots = restore_dots
+        self.diffusion = diffusion if diffusion is not None and diffusion.shares_gan_code else None
+        stats = torch.load(style_stats) if style_stats and Path(style_stats).exists() else {}
+        self.mean = stats.get("mean")
+        self.writer_codes = stats.get("codes")
+
+    @property
+    def versions(self) -> list:
+        """Version names offered to the person, the default ("gan") first."""
+        if self.diffusion is not None:
+            return ["gan", *(f"diffusion-{i}" for i in range(N_VERSIONS))]
+        return ["gan", *(f"gan-{i + 1}" for i in range(N_VERSIONS))] if self.writer_codes is not None else ["gan"]
+
+    @property
+    def has_strength(self) -> bool:
+        return self.mean is not None
+
+    def start(self, images: np.ndarray, drawn: np.ndarray) -> Session:
+        code = self.gan.style_code(images[np.flatnonzero(drawn)]).cpu()
+        return Session(images, drawn, code)
+
+    def _code(self, session: Session, strength: float, neighbour: int = None) -> torch.Tensor:
+        """The style code to draw with: blended with the n-th most similar writer (if asked),
+        then scaled around the average by the style strength."""
+        code = session.code
+        if neighbour is not None:
+            nearest = (self.writer_codes - code).norm(dim=1).argsort()
+            code = code + BLEND * (self.writer_codes[nearest[neighbour - 1]][None] - code)
+        if strength != 1 and self.mean is not None:
+            code = self.mean + strength * (code - self.mean)
+        return code
+
+    def alphabet(self, session: Session, version: str, strength: float = 1.0) -> np.ndarray:
+        """The AI's 62 glyphs [62, 64, 64] (ink 0..1) for one version; computed once per session."""
+        if version not in self.versions:
+            raise KeyError(version)
+        strength = round(float(np.clip(strength, *STRENGTH_LIMITS)), 2)
+        key = (version, strength)
+        if key not in session.cache:
+            if version == "gan":
+                glyphs = self.gan.draw(self._code(session, strength), ALL)
+            elif version.startswith("gan-"):
+                glyphs = self.gan.draw(self._code(session, strength, int(version[4:])), ALL)
+            else:
+                glyphs = self.diffusion.versions(self._code(session, strength), [int(version.split("-")[1])])[0]
+            if self.restore_dots:
+                glyphs = np.stack([restore_dot(g, c) for g, c in zip(glyphs, CHARSET)])
+            session.cache[key] = self.gan.postprocess(glyphs, ALL).astype(np.float16)
+        return session.cache[key].astype(np.float32)
+
+    def compose(self, session: Session, picks: dict = None, default: str = "gan", strength: float = 1.0) -> np.ndarray:
+        """The font's glyphs [62, 64, 64]: drawn letters exactly as drawn, every other character
+        from the version picked for it (picks: {char: version}), else from `default`."""
+        picks = picks or {}
+        out = np.empty((len(CHARSET), 64, 64), np.float32)
+        for i, char in enumerate(CHARSET):
+            if session.drawn[i]:
+                out[i] = session.images[i] / 255
+            else:
+                out[i] = self.alphabet(session, picks.get(char, default), strength)[i]
+        return out
+
+
+def has_dot(img: np.ndarray) -> bool:
+    """Is there solid ink (> 0.5) above the top of the largest stroke? (an i/j with its dot)"""
+    pieces, n = ndimage.label(img > 0.5, structure=np.ones((3, 3)))
+    if n < 2:
+        return False
+    sizes = ndimage.sum_labels(np.ones_like(pieces), pieces, index=range(1, n + 1))
+    boxes = ndimage.find_objects(pieces)
+    top = boxes[int(np.argmax(sizes))][0].start
+    return any(box[0].stop <= top + 1 for k, box in enumerate(boxes) if k != int(np.argmax(sizes)))
+
+
+def restore_dot(img: np.ndarray, char: str, faint: float = 0.15) -> np.ndarray:
+    """i/j (ink 0..1): strengthen a faint dot above the stem, or draw a round one if there is none."""
+    if char not in "ij" or has_dot(img):
+        return img
+    strong = img > 0.5
+    pieces, n = ndimage.label(strong, structure=np.ones((3, 3)))
+    if n == 0:
+        return img
+    sizes = ndimage.sum_labels(np.ones_like(pieces), pieces, index=range(1, n + 1))
+    stem_rows, stem_cols = ndimage.find_objects(pieces)[int(np.argmax(sizes))]
+    top = stem_rows.start
+    # 1. a faint blob above the stem: scale it up to full ink
+    weak, m = ndimage.label(img > faint, structure=np.ones((3, 3)))
+    for k, (rows, cols) in enumerate(ndimage.find_objects(weak), start=1):
+        region = weak == k
+        if rows.stop <= top and region.sum() >= 3:
+            out = img.copy()
+            out[region] = np.clip(img[region] / img[region].max(), 0, 1)
+            return out
+    # 2. no dot at all: a round dot as wide as the stroke, about one dot above the stem
+    stem = pieces == int(np.argmax(sizes)) + 1
+    runs = stem.sum(axis=1)
+    width = float(np.median(runs[runs > 0]))
+    radius = float(np.clip(width / 2 + 0.3, 1.2, 3.5))
+    head = np.flatnonzero(stem[top:top + 3].any(axis=0))
+    cx, cy = float(head.mean()), top - 2.2 * radius - 1
+    if cy - radius < 0:
+        return img
+    yy, xx = np.mgrid[:img.shape[0], :img.shape[1]]
+    disk = np.clip(radius + 0.5 - np.hypot(yy - cy, xx - cx), 0, 1)
+    return np.maximum(img, disk)
+
+
+def word_image(glyphs: np.ndarray, word: str, gap: int = 3) -> Image.Image:
+    """A word set from glyph images (ink 0..1), letters cropped to their ink: a quick preview."""
+    pieces = []
+    for char in word:
+        g = glyphs[CHARSET.index(char)]
+        cols = np.flatnonzero(g.max(axis=0) > 0.2)
+        pieces.append(g[:, cols[0]:cols[-1] + 1] if len(cols) else np.zeros((64, 12), np.float32))
+        pieces.append(np.zeros((64, gap), np.float32))
+    ink = np.concatenate(pieces, axis=1)[8:60]  # trim the empty top and bottom of the 64-px boxes
+    return Image.fromarray((255 - np.clip(ink, 0, 1) * 255).astype(np.uint8))

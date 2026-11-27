@@ -31,6 +31,15 @@ class Reader:
         with torch.autocast(self.device, dtype=torch.float16, enabled=self.device == "cuda"):
             return self.model(x).argmax(1).cpu().numpy()
 
+    @torch.no_grad()
+    def top_k(self, images: np.ndarray, k: int = 3) -> tuple:
+        """The k most likely character indices per glyph and their probabilities: ([m, k], [m, k])."""
+        x = torch.as_tensor(np.asarray(images, np.float32), device=self.device).unsqueeze(1)
+        with torch.autocast(self.device, dtype=torch.float16, enabled=self.device == "cuda"):
+            probs = self.model(x).float().softmax(1)
+        top = probs.topk(k, dim=1)
+        return top.indices.cpu().numpy(), top.values.cpu().numpy()
+
     def scores(self, images: np.ndarray, intended: np.ndarray) -> dict:
         read = self.read(images)
         return {"legible": float((read == intended).mean()),
