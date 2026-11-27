@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>TULISANKU · Your handwriting as a font</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b5cad'/%3E%3Cpath d='M18 46 L32 14 L46 46 M24 34 H40' stroke='white' stroke-width='6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,16 +13,20 @@
       <h1>TULISANKU</h1>
       <p class="lead">Draw a few letters. Get your whole handwriting as a font you can type with.</p>
       <ol class="steps">
-        <li><strong>Draw</strong> at least 5 characters - more letters, closer match.</li>
+        <li><strong>Draw</strong> at least 5 characters here, or <strong>photograph</strong> letters you wrote on paper.</li>
         <li><strong>AI</strong> learns your style and writes every other letter and digit.</li>
+        <li><strong>Shape</strong> it: pick a version, adjust weight, slant and spacing.</li>
         <li><strong>Type</strong> with your handwriting in Word, Docs or any app.</li>
       </ol>
       <label class="field">Name your font
         <input id="name" maxlength="30" placeholder="My Handwriting" autocomplete="off">
       </label>
-      <button id="start">Start drawing</button>
-      <p class="note">Your drawings are only used to make your font. They are not stored, and the
-        finished font is forgotten after an hour unless you download it.</p>
+      <div class="choices">
+        <button id="start" class="choice"><strong>Draw here</strong><span>with your finger, pen or mouse</span></button>
+        <button id="upload-start" class="choice secondary"><strong>Upload a photo</strong><span>of letters written on paper</span></button>
+      </div>
+      <p class="note">Your drawings are only used to make your font. They are never saved to disk;
+        your letters and font are kept in memory for an hour so you can adjust them, then forgotten.</p>
     </section>
 
     <section id="draw" hidden>
@@ -43,28 +48,124 @@
       <p class="note" id="generate-hint"></p>
     </section>
 
+    <section id="upload" hidden>
+      <h2>Upload a photo of your handwriting</h2>
+      <div class="modes" role="radiogroup" aria-label="What is on the paper">
+        <label class="mode"><input type="radio" name="mode" value="free" checked>
+          <span><strong>Letters on any paper</strong>
+          <span class="note">Write letters or a sentence with a dark pen. Leave small gaps between letters
+            (not joined-up writing).</span></span></label>
+        <label class="mode"><input type="radio" name="mode" value="sheet">
+          <span><strong>The TULISANKU sheet</strong>
+          <span class="note">Most reliable: <a href="/sheet.pdf" target="_blank" rel="noopener">print the sheet</a>,
+            write one character in each box, photograph the whole page.</span></span></label>
+      </div>
+      <label class="field" id="text-field">What did you write? <span class="note">(optional - lets the app label
+        every letter exactly)</span>
+        <input id="photo-text" placeholder="e.g. The quick brown fox jumps over the lazy dog" autocomplete="off">
+      </label>
+      <label class="file">
+        <input id="photo" type="file" accept="image/*">
+        <span id="photo-label">Choose or take a photo</span>
+      </label>
+      <img id="photo-preview" class="photo-preview" alt="Your photo" hidden>
+      <div class="buttons two">
+        <button id="upload-back" class="secondary">Back</button>
+        <button id="scan" disabled>Read my letters</button>
+      </div>
+      <p class="note">Tips: flat paper, good light, the whole page in the photo, no shadow across the writing.
+        The photo is only used to read your letters and is not stored.</p>
+    </section>
+
+    <section id="review" hidden>
+      <h2>Check your letters</h2>
+      <p id="review-summary"></p>
+      <div class="overview"><img id="overview" alt="What the app read from your photo"><div id="overview-boxes"></div></div>
+      <p class="note">Fix any wrong label by typing the right character, or tap one of the AI's guesses.
+        Untick letters you don't want to use. Orange = the AI is unsure.</p>
+      <div id="letters" class="letters"></div>
+      <p class="note" id="review-hint"></p>
+      <div class="buttons two">
+        <button id="review-draw" class="secondary">Add letters by drawing</button>
+        <button id="review-generate">Generate my font</button>
+      </div>
+    </section>
+
     <section id="working" hidden>
       <div class="spinner" aria-hidden="true"></div>
-      <p class="lead">Learning your handwriting…</p>
-      <p class="note">The AI reads your style from the letters you drew and writes the rest.</p>
+      <p class="lead" id="working-title">Learning your handwriting…</p>
+      <p class="note" id="working-note">The AI reads your style from the letters you drew and writes the rest.</p>
     </section>
 
     <section id="result" hidden>
-      <h2 id="family"></h2>
-      <textarea id="sample" rows="3" spellcheck="false">The quick brown fox jumps over the lazy dog. Halo, semuanya - apa kabar.</textarea>
-      <label class="size">Size <input id="size" type="range" min="24" max="96" value="48"></label>
-      <div id="grid"></div>
-      <p class="note"><span class="badge">AI</span> marks letters the AI wrote; the others are exactly
-        as you drew them. Tap any letter to draw it yourself.</p>
-      <div class="buttons three">
-        <a id="download" class="button" download>Download font</a>
-        <button id="more" class="secondary">Draw more</button>
-        <button id="restart" class="secondary">Start over</button>
+      <div class="result-head">
+        <input id="family" class="family" maxlength="30" aria-label="Font name" autocomplete="off">
+        <div class="downloads">
+          <a id="download" class="button" download>Download .ttf</a>
+          <a id="download-woff2" class="button secondary" download title="For websites">.woff2</a>
+        </div>
       </div>
-      <p class="note">To install: double-click the downloaded file and choose <em>Install</em>, then pick
-        <strong id="family-again"></strong> in Word or any other app. The font is released under the
-        SIL Open Font License 1.1. Characters other than 0-9, A-Z, a-z and <code>. , : ; - '</code> are
-        not included yet.</p>
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tab-studio" aria-selected="true" aria-controls="panel-studio">Studio</button>
+        <button role="tab" id="tab-specimen" aria-selected="false" aria-controls="panel-specimen">Specimen</button>
+      </div>
+
+      <div id="panel-studio" role="tabpanel">
+        <textarea id="sample" class="in-font" rows="3" spellcheck="false">The quick brown fox jumps over the lazy dog. Halo, semuanya - apa kabar.</textarea>
+        <div class="row">
+          <label class="size">Size <input id="size" type="range" min="24" max="96" value="48"></label>
+          <span id="updating" class="note" aria-live="polite"></span>
+        </div>
+
+        <h3>Versions <span id="versions-status" class="note"></span></h3>
+        <p class="note">Different ways the AI could write your missing letters. Pick one; you can still
+          choose single letters from other versions below.</p>
+        <div id="versions" class="versions"></div>
+
+        <h3>Design</h3>
+        <div id="design" class="design"></div>
+        <button id="reset-design" class="secondary small">Reset design</button>
+
+        <h3>Letters</h3>
+        <div id="grid"></div>
+        <div id="picker" class="picker" hidden>
+          <p>Choose a version of <strong id="picker-char"></strong>, or draw it yourself.</p>
+          <div id="picker-options" class="picker-options"></div>
+          <div class="buttons two">
+            <button id="picker-draw" class="secondary">Draw it myself</button>
+            <button id="picker-close" class="secondary">Close</button>
+          </div>
+        </div>
+        <p class="note"><span class="badge">AI</span> marks letters the AI wrote; the others are exactly
+          as you drew them. Tap an AI letter to pick another version of it or draw it yourself.</p>
+        <div class="buttons two">
+          <button id="more" class="secondary">Draw more</button>
+          <button id="restart" class="secondary">Start over</button>
+        </div>
+      </div>
+
+      <div id="panel-specimen" role="tabpanel" hidden>
+        <div id="specimen" class="specimen">
+          <p id="spec-name" class="spec-name in-font"></p>
+          <p class="spec-meta"><span id="spec-meta"></span></p>
+          <p class="spec-alphabet in-font">ABCDEFGHIJKLM<br>NOPQRSTUVWXYZ<br>abcdefghijklm<br>nopqrstuvwxyz<br>0123456789 .,:;-'</p>
+          <div id="spec-waterfall" class="spec-waterfall"></div>
+          <p class="spec-label">Pangrams</p>
+          <p class="in-font spec-pangram">Sphinx of black quartz, judge my vow.</p>
+          <p class="in-font spec-pangram">Muharjo seorang xenofobia universal yang takut pada warga jazirah, contohnya Qatar.</p>
+          <p class="spec-label">Try it</p>
+          <p class="in-font spec-tester" contenteditable="true" spellcheck="false">Tulis apa saja di sini - type anything here.</p>
+        </div>
+        <div class="buttons two">
+          <button id="theme" class="secondary">Dark background</button>
+          <button id="save-specimen" class="secondary">Save as image</button>
+        </div>
+      </div>
+
+      <p class="note">To install: double-click the downloaded .ttf and choose <em>Install</em>, then pick
+        <strong id="family-again"></strong> in Word or any other app. The .woff2 file is for websites.
+        The font is released under the SIL Open Font License 1.1. Characters other than 0-9, A-Z, a-z and
+        <code>. , : ; - '</code> are not included yet.</p>
     </section>
     <p id="error" role="alert" hidden></p>
   </main>

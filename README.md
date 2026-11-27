@@ -36,7 +36,9 @@ tulisanku/              Python package (reusable code)
   gan_model.py          a trained GAN generator behind the same predict() interface as the baselines
   diffusion_model.py    a trained diffusion model behind the same predict() interface (DDIM sampling)
   adapt.py              per-person fine-tuning, anchoring and cleanup at generation time
-  font.py               glyph images -> traced, smoothed outlines -> TrueType font (.ttf)
+  studio.py             the app's AI options: versions, style strength, i/j dot repair
+  scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier labels)
+  font.py               glyph images -> traced, smoothed outlines -> TrueType / WOFF2 font, with design settings
   models/
     classifier.py       character classifier (legibility metric)
     style.py            style encoder trained to tell writers apart (style metric)
@@ -57,10 +59,13 @@ scripts/
   evaluate_gan.py       GAN checkpoints on the same test sets + a memorization check
   train_diffusion.py    few-shot diffusion model (sized for a 4 GB GPU)
   evaluate_adaptation.py fine-tuning / cleanup variants, with cross-validation over people
+  style_stats.py        average GAN style code of NIST writers (for the style-strength slider and versions)
+  evaluate_studio.py    versions, style strength and dot repair, scored like the GAN
+  evaluate_scan.py      photo readers on simulated phone photos of real handwriting
   make_font.py          a few drawn letters -> generated alphabet -> .ttf + preview
 webapp/
-  server.py             the TULISANKU app (Flask): draw a few letters -> generated font, live preview, download
-  static/               the page: drawing pad, glyph grid, type-with-your-font preview
+  server.py             the TULISANKU app (Flask): letters (drawn or photographed) -> font -> studio -> download
+  static/               the page: drawing pad, photo upload and review, studio, specimen
 collect/
   app.py                handwriting collection page (Flask): draw each character on a phone
 templates/
@@ -108,15 +113,24 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
 ## The app
 
 ```bash
+.venv/Scripts/python scripts/style_stats.py      # once: enables the style-strength slider and the versions
 .venv/Scripts/python webapp/server.py            # http://localhost:8001, plus an address for phones on the same Wi-Fi
 .venv/Scripts/python webapp/server.py --share    # temporary public link (needs cloudflared, see below)
 ```
 
-Draw at least 5 characters (including a capital, which sets the size of the font), press
-*Generate my font*, type in the preview box to see your handwriting, and download the `.ttf`.
-Characters you drew are used exactly as drawn; the AI writes the rest in your style. Tap any
-AI-written letter to draw it yourself. Drawings are not
-stored; finished fonts are kept in memory for an hour.
+1. **Letters**: draw at least 5 characters (including a capital, which sets the size of the
+   font), or upload a photo: letters on any paper (our character classifier labels them; type
+   what you wrote to label them exactly) or the printable sheet (`/sheet.pdf`). Check the
+   letters found in the photo, fix labels, and generate.
+2. **Studio**: type in the preview box, pick one of the AI's versions (diffusion samples when
+   `checkpoints/diffusion_ganstyle/ema_030000.pt` exists, otherwise GAN variations) or single
+   letters from them, and shape the font with sliders: weight, slant, spacing, smoothness and
+   style strength (plainer <-> more like you).
+3. **Specimen**: the font's showcase page (alphabet, sizes, pangrams), saved as an image.
+4. **Download** the `.ttf` (to install) or `.woff2` (for websites).
+
+Characters you drew are used exactly as drawn; the AI writes the rest in your style. Drawings
+and photos are never written to disk; letters and fonts are kept in memory for an hour.
 
 ## Collecting handwriting
 
