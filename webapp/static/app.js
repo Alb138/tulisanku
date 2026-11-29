@@ -26,6 +26,7 @@ let session = null, drawnFlags = {}, font = null, face = null, versions = {};
 let choice = { default: "gan", picks: {}, strength: 1, design: {} };
 let rebuildTimer = null, rebuildTicket = 0, versionsTicket = 0, auditTicket = 0, pickerChar = null;
 let flagged = {};                      // char -> reason, from the last quality check
+let edited = new Set();                // characters whose outline the person edited
 
 // How ready a set of letters is: at least config.min_letters; more letters and a capital help.
 function readiness(chars) {
@@ -153,7 +154,7 @@ async function generateFont(backTo) {  // send the letters in `drawn`; on failur
     const data = await api("/api/generate", { name: $("name").value, glyphs: drawn });
     session = data.session; drawnFlags = data.drawn;
     choice.default = "gan"; choice.picks = {};       // new letters -> new versions; design and strength stay
-    versions = {}; flagged = {};
+    versions = {}; flagged = {}; edited = new Set(); closeEditor();
     renderSaw(data.saw);
     $("audit-text").textContent = "The quality check runs once the versions are ready…";
     await applyFont(data.font);
@@ -301,13 +302,14 @@ function renderGrid() {
     const tile = document.createElement("button");
     const ai = !drawnFlags[c];
     const picked = choice.picks[c] && choice.picks[c] !== choice.default;
-    tile.className = `tile${ai ? " ai" : ""}${picked ? " picked" : ""}${c === pickerChar ? " open" : ""}${flagged[c] ? " flag" : ""}`;
-    tile.title = ai ? `${c} (written by AI)${flagged[c] ? `, ${flagged[c]}` : ""} - tap to choose another version or draw it`
-      : `${c} (drawn by you) - tap to redraw`;
+    tile.className = `tile${ai ? " ai" : ""}${picked ? " picked" : ""}${c === pickerChar ? " open" : ""}`
+      + `${flagged[c] ? " flag" : ""}${edited.has(c) ? " edited" : ""}`;
+    tile.title = ai ? `${c} (written by AI)${flagged[c] ? `, ${flagged[c]}` : ""} - tap to choose a version, edit or draw it`
+      : `${c} (drawn by you) - tap to edit or redraw it`;
     const img = document.createElement("img");
     img.src = font.glyphs[c]; img.alt = c;
     tile.append(img);
-    tile.onclick = () => (ai ? openPicker(c) : (showOnly("draw"), ask(c)));
+    tile.onclick = () => openPicker(c);
     return tile;
   }));
 }
@@ -420,9 +422,14 @@ function renderSaw(saw) {
 
 function openPicker(c) {
   pickerChar = c;
-  $("picker-char").textContent = c;
-  const options = config.versions.filter((v) => versions[v.name]);
-  $("picker-options").replaceChildren(...(options.length ? options.map((v) => {
+  closeEditor();
+  const ai = !drawnFlags[c];
+  $("picker-text").replaceChildren(document.createTextNode(ai ? "Choose a version of " : "You drew "),
+    Object.assign(document.createElement("strong"), { textContent: c }),
+    document.createTextNode(ai ? ", edit its shape, or draw it yourself." : ". Edit its shape or draw it again."));
+  $("picker-draw").textContent = ai ? "Draw it myself" : "Redraw";
+  const options = ai ? config.versions.filter((v) => versions[v.name]) : [];
+  $("picker-options").replaceChildren(...(!ai ? [] : options.length ? options.map((v) => {
     const b = document.createElement("button");
     const using = (choice.picks[c] || choice.default) === v.name;
     b.className = `option${using ? " selected" : ""}`;
@@ -432,9 +439,12 @@ function openPicker(c) {
     const label = document.createElement("span");
     label.textContent = v.label.replace("Version ", "");
     b.append(img, label);
-    b.onclick = () => {
+    b.onclick = async () => {
       if (v.name === choice.default) delete choice.picks[c]; else choice.picks[c] = v.name;
       delete flagged[c];               // the person chose: "Check again" re-checks it
+      if (edited.has(c)) {             // a version replaces the hand-edited outline
+        edited = new Set((await api(`/api/session/${session}/edit`, { char: c, contours: null })).edited);
+      }
       openPicker(c); scheduleRebuild(0);
     };
     return b;
@@ -447,6 +457,80 @@ function openPicker(c) {
 function closePicker() { pickerChar = null; $("picker").hidden = true; if (font) renderGrid(); }
 $("picker-close").onclick = closePicker;
 $("picker-draw").onclick = () => { const c = pickerChar; closePicker(); showOnly("draw"); ask(c); };
+$("picker-edit").onclick = () => openEditor(pickerChar);
+
+// ---------- glyph editor: drag the outline's points ----------
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+let editorChar = null, editorContours = [], dragging = null;
+
+async function openEditor(c) {
+  try {
+    const data = await api(`/api/session/${session}/outline`, { ...choice, char: c });
+    editorChar = c;
+    editorContours = data.contours;
+    $("editor-char").textContent = c;
+    $("editor-reset").disabled = !data.edited;
+    $("picker").hidden = true;
+    $("editor").hidden = false;
+    drawEditor();
+    $("editor").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  } catch (e) { fail(`Could not open the editor: ${e.message}`); }
+}
+
+function closeEditor() { editorChar = null; dragging = null; $("editor").hidden = true; }
+
+// The font stores every contour as TrueType "off-curve" points; the renderer draws a smooth curve
+// through the midpoints between them. Drawing the same here shows exactly what the font will show.
+function contourPath(p) {
+  const n = p.length, mid = (a, b) => `${(a[0] + b[0]) / 2} ${(a[1] + b[1]) / 2}`;
+  let d = `M${mid(p[n - 1], p[0])}`;
+  for (let i = 0; i < n; i++) d += ` Q${p[i][0]} ${p[i][1]} ${mid(p[i], p[(i + 1) % n])}`;
+  return `${d}Z`;
+}
+
+function drawEditor() {
+  const shape = document.createElementNS(SVG_NS, "path");
+  shape.setAttribute("d", editorContours.map(contourPath).join(" "));
+  shape.setAttribute("class", "shape");
+  const items = [shape];
+  editorContours.forEach((contour, ci) => contour.forEach(([x, y], pi) => {
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", x); dot.setAttribute("cy", y); dot.setAttribute("r", 13);
+    dot.setAttribute("class", "pt");
+    dot.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); dragging = [ci, pi]; $("editor-svg").setPointerCapture(e.pointerId);
+    });
+    dot.addEventListener("dblclick", () => { if (contour.length > 3) { contour.splice(pi, 1); drawEditor(); } });
+    items.push(dot);
+  }));
+  $("editor-shape").replaceChildren(...items);
+}
+
+$("editor-svg").addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  const pt = $("editor-svg").createSVGPoint();
+  pt.x = e.clientX; pt.y = e.clientY;
+  const q = pt.matrixTransform($("editor-shape").getScreenCTM().inverse());  // screen -> font units
+  editorContours[dragging[0]][dragging[1]] = [Math.round(q.x), Math.round(q.y)];
+  drawEditor();
+});
+for (const ev of ["pointerup", "pointercancel"]) $("editor-svg").addEventListener(ev, () => { dragging = null; });
+
+$("editor-save").onclick = async () => {
+  try {
+    const c = editorChar;
+    edited = new Set((await api(`/api/session/${session}/edit`, { char: c, contours: editorContours })).edited);
+    delete flagged[c];
+    closeEditor(); scheduleRebuild(0);
+  } catch (e) { fail(`Could not save the letter: ${e.message}`); }
+};
+$("editor-reset").onclick = async () => {
+  const c = editorChar;
+  edited = new Set((await api(`/api/session/${session}/edit`, { char: c, contours: null })).edited);
+  closeEditor(); scheduleRebuild(0);
+};
+$("editor-cancel").onclick = closeEditor;
 
 function scheduleRebuild(delay = 250) {
   clearTimeout(rebuildTimer);
@@ -460,6 +544,7 @@ async function rebuild() {
   try {
     const data = await api(`/api/session/${session}/font`, { ...choice, name: $("family").value });
     if (ticket !== rebuildTicket) return;        // a newer change is already on its way
+    edited = new Set(data.edited || []);
     await applyFont(data.font);
     if (pickerChar) openPicker(pickerChar);
     $("updating").textContent = "";

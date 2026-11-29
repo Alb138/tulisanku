@@ -227,12 +227,29 @@ def _notdef():
     return pen.glyph()
 
 
-def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Design = Design()) -> TTFont:
-    """images [len(chars), 64, 64] with ink 0..1 -> a TrueType font (in memory)."""
+def outline(image: np.ndarray, design: Design = Design()) -> list:
+    """One glyph image -> its oriented outline polygons in font units, exactly as make_font
+    builds them (weight and smoothness applied; bounce, slant and spacing come later)."""
+    image = np.asarray(image, np.float32)
     if design.weight:
-        images = [thicken(np.asarray(img, np.float32), design.weight, keep_apart=True) for img in images]
-    blur, tolerance = BLUR * design.smooth, TOLERANCE_PX * design.smooth
-    outlines = {ch: orient(trace(img, blur, tolerance)) for ch, img in zip(chars, images)}
+        image = thicken(image, design.weight, keep_apart=True)
+    return orient(trace(image, BLUR * design.smooth, TOLERANCE_PX * design.smooth))
+
+
+def simplify(polys: list, tolerance_px: float = 0.5) -> list:
+    """Fewer points for the glyph editor: polygons in font units, tolerance in 64-px image pixels
+    (the font itself is traced at TOLERANCE_PX = 0.15: closer to the image, but many more points)."""
+    return [q for q in (_simplify_closed(np.asarray(p), tolerance_px * UNITS_PER_PX) for p in polys) if len(q) >= 3]
+
+
+def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Design = Design(),
+              edits: dict = None) -> TTFont:
+    """images [len(chars), 64, 64] with ink 0..1 -> a TrueType font (in memory).
+    edits: {char: outline polygons in font units} drawn in the glyph editor; used instead of
+    tracing those characters (their orientation is recomputed, so any edit stays valid)."""
+    edits = edits or {}
+    outlines = {ch: orient([np.asarray(p, np.float64) for p in edits[ch]]) if ch in edits else outline(img, design)
+                for ch, img in zip(chars, images)}
     drawn = [polys for polys in outlines.values() if polys]
     xh = [max(p[:, 1].max() for p in outlines[c]) for c in X_HEIGHT_LETTERS if outlines.get(c)]
     x_height = float(np.median(xh)) if xh else 420.0

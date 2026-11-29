@@ -44,7 +44,7 @@ from tulisanku.adapt import AdaptedGan  # noqa: E402
 from tulisanku.charset import CHAR_TO_INDEX, CHARSET  # noqa: E402
 from tulisanku.data import load_fonts  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
-from tulisanku.font import Design, font_bytes, make_font  # noqa: E402
+from tulisanku.font import Design, font_bytes, make_font, outline, simplify  # noqa: E402
 from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
 from tulisanku.nist import UPPER, place_writer  # noqa: E402
 from tulisanku.scan import INSET_MM, ScanError, read_freeform, read_sheet  # noqa: E402
@@ -193,10 +193,10 @@ def strength_of(body) -> float:
         return 1.0
 
 
-def new_font(glyphs: np.ndarray, family: str, design: Design) -> dict:
+def new_font(glyphs: np.ndarray, family: str, design: Design, edits: dict = None) -> dict:
     """Build the font, keep it for an hour, and describe it for the page."""
     t0 = time.time()
-    ttf = font_bytes(make_font(glyphs, family, design=design))
+    ttf = font_bytes(make_font(glyphs, family, design=design, edits=edits))
     font_id = secrets.token_hex(8)
     fonts[font_id] = {"ttf": ttf, "woff2": None, "family": family, "created": time.time()}
     return {"id": font_id, "family": family, "seconds": round(time.time() - t0, 2),
@@ -349,7 +349,52 @@ def session_font(session_id):
     with model_lock:
         glyphs = studio().compose(entry["studio"], picks, default, strength)
     family = family_name(body.get("name", entry["family"]))
-    return jsonify(font=new_font(glyphs, family, design))
+    edits = entry["studio"].edits
+    return jsonify(font=new_font(glyphs, family, design, edits), edited=sorted(edits))
+
+
+@app.post("/api/session/<session_id>/outline")
+def session_outline(session_id):
+    """A character's outline for the glyph editor: {char, contours: [[[x, y], ...], ...], edited}
+    (font units, baseline y = 0, capitals 700 high), for the current choices."""
+    entry = get_session(session_id)
+    body = request.get_json(force=True, silent=True) or {}
+    char = body.get("char")
+    if char not in CHAR_TO_INDEX:
+        abort(400, "unknown character")
+    session = entry["studio"]
+    if char in session.edits:
+        polys = session.edits[char]
+    else:
+        default, picks, strength, design = choices(body)
+        with model_lock:
+            glyphs = studio().compose(session, picks, default, strength)
+        polys = simplify(outline(glyphs[CHAR_TO_INDEX[char]], design))  # fewer points to drag
+    return jsonify(char=char, edited=char in session.edits,
+                   contours=[np.round(np.asarray(p), 1).tolist() for p in polys])
+
+
+@app.post("/api/session/<session_id>/edit")
+def session_edit(session_id):
+    """Keep an edited outline {char, contours} for this font, or drop it {char, contours: null}."""
+    entry = get_session(session_id)
+    body = request.get_json(force=True, silent=True) or {}
+    char, contours = body.get("char"), body.get("contours")
+    if char not in CHAR_TO_INDEX:
+        abort(400, "unknown character")
+    if contours is None:
+        entry["studio"].edits.pop(char, None)
+        return jsonify(edited=sorted(entry["studio"].edits))
+    try:  # untrusted input: a few closed shapes of at least 3 points, inside a generous box
+        polys = [np.asarray(c, np.float64).reshape(-1, 2) for c in contours]
+        ok = 1 <= len(polys) <= 30 and all(3 <= len(p) <= 500 for p in polys) \
+            and all(np.isfinite(p).all() and np.abs(p).max() <= 3000 for p in polys)
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        abort(400, "the edited outline is not valid")
+    entry["studio"].edits[char] = polys
+    return jsonify(edited=sorted(entry["studio"].edits))
 
 
 @app.post("/api/session/<session_id>/audit")

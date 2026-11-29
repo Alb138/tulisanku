@@ -146,16 +146,33 @@
         </div>
         <div id="grid"></div>
         <div id="picker" class="picker" hidden>
-          <p>Choose a version of <strong id="picker-char"></strong>, or draw it yourself.</p>
+          <p id="picker-text"></p>
           <div id="picker-options" class="picker-options"></div>
-          <div class="buttons two">
+          <div class="buttons three">
+            <button id="picker-edit" class="secondary">Edit shape</button>
             <button id="picker-draw" class="secondary">Draw it myself</button>
             <button id="picker-close" class="secondary">Close</button>
           </div>
         </div>
+        <div id="editor" class="editor" hidden>
+          <p>Drag the points to reshape <strong id="editor-char"></strong>. Double-click a point to remove it.
+            <span class="note">Slant, bounce and spacing still apply; weight and smoothness no longer change an edited letter.</span></p>
+          <svg id="editor-svg" viewBox="-60 -880 1360 1320" role="img" aria-label="Outline editor">
+            <g transform="scale(1,-1)">
+              <line class="guide" x1="-60" x2="1300" y1="0" y2="0"></line>
+              <line class="guide faint" x1="-60" x2="1300" y1="700" y2="700"></line>
+              <g id="editor-shape"></g>
+            </g>
+          </svg>
+          <div class="buttons three">
+            <button id="editor-reset" class="secondary">Undo my edits</button>
+            <button id="editor-cancel" class="secondary">Cancel</button>
+            <button id="editor-save">Save letter</button>
+          </div>
+        </div>
         <p class="note"><span class="badge">AI</span> marks letters the AI wrote; the others are exactly
-          as you drew them. Tap an AI letter to pick another version of it or draw it yourself.
-          A red outline marks a letter the quality check found hard to read.</p>
+          as you drew them. Tap a letter to pick another version, edit its shape, or draw it yourself;
+          ✎ marks letters you edited. A red outline marks a letter the quality check found hard to read.</p>
         <div class="buttons two">
           <button id="more" class="secondary">Draw more</button>
           <button id="restart" class="secondary">Start over</button>

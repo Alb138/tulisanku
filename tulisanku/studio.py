@@ -62,6 +62,7 @@ class Session:
     code: torch.Tensor   # [1, style_dim] GAN style code read from the drawn letters
     created: float = field(default_factory=time.time)
     cache: dict = field(default_factory=dict)  # (version, strength) -> [62, 64, 64] float16 AI alphabet
+    edits: dict = field(default_factory=dict)  # char -> outline polygons (font units) from the glyph editor
 
 
 class Studio:
@@ -124,11 +125,12 @@ class Studio:
         ones for a version that passes. -> {checked, fixed: [{char, version, reason}],
         flagged: [{char, reason}], picks: the picks with the fixes}"""
         picks = dict(picks or {})
-        ai = [c for c, d in zip(CHARSET, session.drawn) if not d]
+        ai = [c for c, d in zip(CHARSET, session.drawn) if not d and c not in session.edits]  # edited = the person's
 
         def problems(p, chars):
             glyphs = self.compose(session, p, default, strength)
-            rendered, clipped = render_glyphs(font_bytes(make_font(glyphs, "Audit", design=design)), chars)
+            font = make_font(glyphs, "Audit", design=design, edits=session.edits)
+            rendered, clipped = render_glyphs(font_bytes(font), chars)
             return dict(zip(chars, check(rendered, clipped, chars, reader)))
 
         remaining = {c: r for c, r in problems(picks, ai).items() if r}
