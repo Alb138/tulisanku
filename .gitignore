@@ -23,3 +23,4 @@ tools/
 
 # Upload bundle for Kaggle (rebuilt by scripts/make_kaggle_bundle.py)
 kaggle_upload/
+kaggle_output/

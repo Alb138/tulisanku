@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "kaggle_upload" / "tulisanku-kaggle.zip"
 DATA = ["fonts_64.npz", "fonts_64.csv", "fonts_64_quality.csv", "nist_64.npz", "nist_64.csv"]
-CHECKPOINTS = ["gan_style/ema_015000.pt", "classifier.pt", "style.pt"]
+CHECKPOINTS = ["gan_style/ema_015000.pt", "gan_style/style_stats.pt", "classifier.pt", "audit_classifier.pt", "style.pt"]
 README = """TULISANKU training bundle (private).
 Code: tulisanku/, scripts/. Data: Google Fonts glyphs (SIL Open Font License) and NIST Special
 Database 19 (courtesy of NIST), preprocessed to 64x64. No collected personal handwriting.
