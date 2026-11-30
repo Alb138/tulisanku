@@ -343,21 +343,26 @@ function renderVersions() {
   }));
 }
 
-async function loadVersions() {
+async function loadVersions() {   // one version at a time: each appears as soon as it is ready
   if (config.versions.length < 2) { $("versions-status").textContent = ""; return; }
   const ticket = ++versionsTicket;
-  $("versions-status").textContent = "making versions…";
-  try {
-    const data = await api(`/api/session/${session}/versions`, { strength: choice.strength });
-    if (ticket !== versionsTicket) return;       // the style strength changed meanwhile
-    versions = data.versions;
-    $("versions-status").textContent = "";
-    renderVersions();
-    if (pickerChar) openPicker(pickerChar);
-    runAudit();
-  } catch (e) {
-    if (ticket === versionsTicket) $("versions-status").textContent = `(${e.message})`;
+  versions = {};
+  renderVersions();
+  for (const v of config.versions) {
+    $("versions-status").textContent = `making ${v.label} (${v.model})…`;
+    try {
+      const data = await api(`/api/session/${session}/versions`, { strength: choice.strength, only: [v.name] });
+      if (ticket !== versionsTicket) return;     // the letters or the style strength changed meanwhile
+      Object.assign(versions, data.versions);
+      renderVersions();
+      if (pickerChar) openPicker(pickerChar);
+    } catch (e) {
+      if (ticket === versionsTicket) $("versions-status").textContent = `(${e.message})`;
+      return;
+    }
   }
+  $("versions-status").textContent = "";
+  runAudit();
 }
 
 // ---------- quality check: the AI reads back every letter it wrote ----------

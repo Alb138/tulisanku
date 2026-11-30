@@ -108,7 +108,9 @@ The full-size diffusion model (23.9 M parameters, ~6.4 GB of GPU memory) is trai
 `scripts/make_kaggle_bundle.py` packs code, processed fonts/NIST data and checkpoints (never the
 drawings people made for us) into `kaggle_upload/tulisanku-kaggle.zip`; upload it as a private
 dataset and run `notebooks/02_train_diffusion_kaggle.ipynb` with a GPU (float16 on Kaggle's
-T4/P100, bfloat16 on newer GPUs: `tulisanku/precision.py`).
+T4/P100, bfloat16 on newer GPUs: `tulisanku/precision.py`). `03_check_diffusion_kaggle.ipynb`
+diagnoses a trained model and tests guidance; `04_studio_diffusion_kaggle.ipynb` measures the app's
+quality check with diffusion versions. The app uses the result from `checkpoints/diffusion_large/`.
 
 Making a font from a drawn session (5 letters in, 62 characters + basic punctuation out):
 

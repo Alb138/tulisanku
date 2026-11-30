@@ -55,9 +55,11 @@ from tulisanku.traits import TYPICAL_HEIGHT, FontMatcher, describe  # noqa: E402
 CHECKPOINT = ROOT / "checkpoints" / "gan_style" / "ema_015000.pt"
 STYLE_STATS = CHECKPOINT.parent / "style_stats.pt"  # scripts/style_stats.py
 ADAPTATION = dict(clean=True)  # chosen by 2-fold cross-validation (scripts/evaluate_adaptation.py --stage cv)
-# Versions come from the diffusion model when this file exists (trained with --style-from, so it
-# reads style exactly like the GAN); generation settings from scripts/select_diffusion.py.
-DIFFUSION = dict(checkpoint=ROOT / "checkpoints" / "diffusion_ganstyle" / "ema_030000.pt", guidance=1.0, n_steps=25)
+# Versions come from the diffusion model when this file exists: the full-size model trained on Kaggle
+# with --style-from (it reads style exactly like the GAN). Guidance 5 had the best legibility and
+# style on 50 NIST validation writers (scripts/select_diffusion.py --clean: legible 0.72 at guidance 1,
+# 0.79 at 5; the studio cleans every version). ~12 s per version on the laptop's RTX 3050.
+DIFFUSION = dict(checkpoint=ROOT / "checkpoints" / "diffusion_large" / "ema_030000.pt", guidance=5.0, n_steps=25)
 MIN_LETTERS = 1      # the models were trained with 1-8 reference letters; more letters, closer match
 GOOD_LETTERS = 5     # what the page encourages (NIST test writers: style score .614 with 1 letter, .650 with 5)
 SUGGESTED = "AgkR7"  # the five letters used in every experiment: 2 capitals, 2 lowercase, 1 digit
@@ -315,12 +317,19 @@ def generate():
 
 @app.post("/api/session/<session_id>/versions")
 def versions(session_id):
-    """Every version's alphabet: a preview word and each AI-written glyph (for picking per letter)."""
+    """The versions' alphabets: a preview word and each AI-written glyph (for picking per letter).
+    {only: [names]} makes just those (the page asks for one at a time: a diffusion version takes
+    ~12 s on the laptop, so each appears as soon as it is ready)."""
     entry = get_session(session_id)
     body = request.get_json(force=True, silent=True) or {}
     strength, session, s = strength_of(body), entry["studio"], studio()
+    only = body.get("only")
+    if only is not None and (not isinstance(only, list) or any(v not in s.versions for v in only)):
+        abort(400, "unknown version")
     out = {}
     for i, name in enumerate(s.versions):
+        if only is not None and name not in only:
+            continue
         with model_lock:
             alphabet = s.alphabet(session, name, strength)
             composed = s.compose(session, default=name, strength=strength)
