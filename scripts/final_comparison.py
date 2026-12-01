@@ -8,20 +8,33 @@ of the same person for every model; diffusion was only run for trial 0 because i
   paired differences    model A - model B on exactly the same people and letters, so the
                         differences between people cancel out (a fairer test than comparing means)
 
-Output: outputs/results/final_comparison.csv, final_differences.csv (+ printed tables).
+Output: outputs/results/final_comparison.csv, final_differences.csv (+ printed tables) and
+outputs/figures/final_comparison.png: small multiples (rows = metric, columns = test set), one
+labelled row per model, dot = mean, line = 95% interval. Baselines are gray; the three app
+models use the first three categorical colours (validated together for colour-vision
+deficiency); the model names on the axis carry identity, so colour is never needed to read it.
 """
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pandas as pd
 
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
 RESULTS = Path("outputs/results")
+FIGURE = Path("outputs/figures/final_comparison.png")
+COLOURS = {"Mean glyph": "#9a9a9a", "Nearest font": "#6f6f6f", "GAN": "#257de0",
+           "GAN + clean (app)": "#f47230", "Diffusion + clean (app versions)": "#00b894"}
+TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 METRICS = ["legible", "legible_merged", "style_top1", "style_pct", "l1", "iou", "ssim"]
 MODELS = {  # file -> {name in the file: name in the report}
     "baselines.csv": {"Mean glyph": "Mean glyph", "Nearest font": "Nearest font"},
     "gan_style.csv": {"GAN style 15k": "GAN"},
     "gan_style_clean.csv": {"GAN style 15k + clean": "GAN + clean (app)"},
+    "gan_style_clean_drawn.csv": {"GAN style 15k + clean": "GAN + clean (app)"},
     "diffusion_large_g5_clean.csv": {"Diffusion large 30k (g 5, 25 steps) + clean": "Diffusion + clean (app versions)"},
     "diffusion_large_g5_clean_drawn.csv": {"Diffusion large 30k (g 5, 25 steps) + clean": "Diffusion + clean (app versions)"},
 }
@@ -42,6 +55,48 @@ def load() -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def figure(table: pd.DataFrame, order: list):
+    sets = [s for s in ["NIST (high school)", "drawn (ours)", "fonts (held out)"] if s in set(table.test_set)]
+    metrics = [("legible", "Legible", None), ("style_pct", "Style match", 0.5)]
+    fig, axes = plt.subplots(len(metrics), len(sets), figsize=(4.2 * len(sets), 1.6 + 0.5 * len(order) * len(metrics)),
+                             sharey=True, squeeze=False)
+    for r, (metric, name, chance) in enumerate(metrics):
+        lo = min(table[metric] - table[f"{metric}_ci"]) - 0.02
+        hi = min(1.0, max(table[metric] + table[f"{metric}_ci"]) + 0.02)
+        for c, test_set in enumerate(sets):
+            ax = axes[r][c]
+            g = table[table.test_set == test_set].set_index("model")
+            for y, model in enumerate(order):
+                if model in g.index:
+                    v, ci = g.loc[model, metric], g.loc[model, f"{metric}_ci"]
+                    ax.plot([v - ci, v + ci], [y, y], color=COLOURS[model], lw=2, solid_capstyle="round", zorder=2)
+                    ax.plot(v, y, "o", ms=8, color=COLOURS[model], mec="white", mew=2, zorder=3)
+            if chance is not None:
+                ax.axvline(chance, color=MUTED, lw=1, ls=(0, (3, 3)), zorder=1)
+                ax.text(chance, -0.75, " chance", color=MUTED, fontsize=8, va="bottom")
+            ax.set_xlim(lo, hi)
+            ax.set_ylim(len(order) - 0.5, -0.9)  # first model on top
+            ax.set_yticks(range(len(order)), order)
+            ax.grid(axis="x", color=GRID, lw=1)
+            ax.set_axisbelow(True)
+            for side in ["top", "right", "left"]:
+                ax.spines[side].set_visible(False)
+            ax.spines["bottom"].set_color(GRID)
+            ax.tick_params(colors=MUTED, length=0, labelsize=9)
+            for label in ax.get_yticklabels():
+                label.set_color(TEXT)
+            ax.set_title(f"{name} | {test_set} (n = {int(g.people.max())})", fontsize=10, color=TEXT, loc="left")
+    fig.suptitle("Few-shot generation from 5 handwritten letters (mean and 95% interval)", x=0.01, ha="left",
+                 fontsize=12, color=TEXT)
+    fig.text(0.01, 0.93, "Legible: the character classifier reads the intended character.   "
+             "Style match: percentile of the true writer among all writers of the test set (0.5 = chance).",
+             fontsize=8.5, color=MUTED, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    FIGURE.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIGURE, dpi=200, facecolor="white")
+    print(f"\n{FIGURE}")
+
+
 def main():
     df = load()
     order = [m for names in MODELS.values() for m in names.values()]
@@ -57,6 +112,7 @@ def main():
     table["order"] = table.model.map(order.index)
     table = table.sort_values(["test_set", "order"]).drop(columns="order")
     table.to_csv(RESULTS / "final_comparison.csv", index=False)
+    figure(table, order)
 
     pd.set_option("display.width", 200)
     for test_set, g in table.groupby("test_set", sort=False):
