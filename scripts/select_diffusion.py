@@ -42,6 +42,7 @@ def main():
     reader = Reader()
     gallery = StyleGallery(StyleJudge(), images, mask)
     out = Path("outputs/results/diffusion_select.csv")
+    out.parent.mkdir(parents=True, exist_ok=True)
     done = pd.read_csv(out) if out.exists() else pd.DataFrame(columns=["checkpoint", "guidance", "ddim_steps", "clean"])
     model = DiffusionModel(args.checkpoint, clean=args.clean)
     model.predict(images[0][:5], np.arange(5), np.arange(62))  # one-time GPU tuning, not counted in the timing

@@ -218,6 +218,20 @@ def normalize(ink: np.ndarray, top: float, baseline: float, cap_height: float) -
     return np.asarray(canvas.resize((SIZE, SIZE), Image.Resampling.BOX), np.float32) / 255
 
 
+def read_photo(photo: Image.Image, reader=None, text: str = None) -> dict:
+    """Whichever reader the photo needs: the printable sheet when its four corner squares are
+    found, otherwise letters on any paper. -> {"mode": "sheet", "glyphs", "page"} or
+    {"mode": "free", "letters", "darkness", "from_text"}."""
+    try:
+        glyphs, page = read_sheet(photo)
+        if glyphs:
+            return {"mode": "sheet", "glyphs": glyphs, "page": page}
+    except ScanError:
+        pass
+    letters, darkness, from_text = read_freeform(photo, reader, text)
+    return {"mode": "free", "letters": letters, "darkness": darkness, "from_text": from_text}
+
+
 def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     """-> (letters in reading order [Detected], prepared darkness map, labels_from_text)."""
     darkness = prepare(photo)

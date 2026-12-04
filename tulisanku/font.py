@@ -242,18 +242,48 @@ def simplify(polys: list, tolerance_px: float = 0.5) -> list:
     return [q for q in (_simplify_closed(np.asarray(p), tolerance_px * UNITS_PER_PX) for p in polys) if len(q) >= 3]
 
 
-def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Design = Design(),
-              edits: dict = None) -> TTFont:
-    """images [len(chars), 64, 64] with ink 0..1 -> a TrueType font (in memory).
-    edits: {char: outline polygons in font units} drawn in the glyph editor; used instead of
-    tracing those characters (their orientation is recomputed, so any edit stays valid)."""
+def _x_height(outlines: dict) -> float:
+    xh = [max(p[:, 1].max() for p in outlines[c]) for c in X_HEIGHT_LETTERS if outlines.get(c)]
+    return float(np.median(xh)) if xh else 420.0
+
+
+def glyph_outlines(images: np.ndarray, chars: str = CHARSET, design: Design = Design(), edits: dict = None) -> dict:
+    """{char: oriented outline polygons in font units} for every character and the punctuation,
+    before bounce, slant and spacing (which make_font and the app's live preview apply on top).
+    edits: {char: outline polygons} drawn in the glyph editor; used instead of tracing those
+    characters (their orientation is recomputed, so any edit stays valid)."""
     edits = edits or {}
     outlines = {ch: orient([np.asarray(p, np.float64) for p in edits[ch]]) if ch in edits else outline(img, design)
                 for ch, img in zip(chars, images)}
     drawn = [polys for polys in outlines.values() if polys]
-    xh = [max(p[:, 1].max() for p in outlines[c]) for c in X_HEIGHT_LETTERS if outlines.get(c)]
-    x_height = float(np.median(xh)) if xh else 420.0
-    outlines.update({ch: orient(polys) for ch, polys in punctuation(stroke_width(drawn), x_height).items()})
+    outlines.update({ch: orient(polys) for ch, polys in punctuation(stroke_width(drawn), _x_height(outlines)).items()})
+    return outlines
+
+
+def outline_data(outlines: dict, design: Design = Design()) -> dict:
+    """Everything a web page needs to draw text exactly like the font: the outlines (weight and
+    smoothness already applied) plus the numbers behind bounce, slant and spacing, so the page
+    can apply those itself, instantly, while a slider moves (webapp/static/preview.js):
+      bounce   per character: dy = bounce * u0 * BOUNCE_PX * UNITS_PER_PX, tilt = bounce * u1 *
+               BOUNCE_DEGREES, around the middle of its ink on the baseline (as _bounce)
+      slant    x += y * tan(slant)
+      spacing  advance = ink width + 2 * SIDE_BEARING * spacing; space = SPACE_WIDTH * spacing"""
+    glyphs = {}
+    for ch, polys in outlines.items():
+        u = np.random.default_rng(ord(ch)).uniform(-1, 1, 2)
+        glyphs[ch] = {"contours": [np.round(p, 1).tolist() for p in polys], "bounce": u.round(6).tolist()}
+    return {"upm": UPM, "capHeight": 700, "sideBearing": SIDE_BEARING, "spaceWidth": SPACE_WIDTH,
+            "unitsPerPx": UNITS_PER_PX, "bouncePx": Design.BOUNCE_PX, "bounceDegrees": Design.BOUNCE_DEGREES,
+            "ascent": BASELINE_ROW * UNITS_PER_PX, "descent": -(64 - BASELINE_ROW) * UNITS_PER_PX,
+            "built": {"weight": design.weight, "smooth": design.smooth}, "glyphs": glyphs}
+
+
+def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Design = Design(),
+              edits: dict = None, outlines: dict = None) -> TTFont:
+    """images [len(chars), 64, 64] with ink 0..1 -> a TrueType font (in memory).
+    outlines: the result of glyph_outlines(images, chars, design, edits), if already made."""
+    outlines = dict(outlines) if outlines is not None else glyph_outlines(images, chars, design, edits)
+    x_height = _x_height(outlines)
     if design.bounce:
         outlines = {ch: _bounce(polys, ch, design.bounce) for ch, polys in outlines.items()}
     if design.slant:

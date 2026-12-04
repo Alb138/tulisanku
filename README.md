@@ -131,21 +131,25 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
 .venv/Scripts/python webapp/server.py --share    # temporary public link (needs cloudflared, see below)
 ```
 
-1. **Letters**: draw one or more characters (five or more match you better; a capital sets the
-   size exactly, otherwise it is estimated), or upload a photo: letters on any paper (our
-   character classifier labels them; type what you wrote to label them exactly) or the
-   printable sheet (`/sheet.pdf`). Check the letters found in the photo, fix labels, and generate.
-2. **Studio**: "what the AI saw" (slant, pen width, proportions compared with NIST writers, and
-   the most similar existing font); the AI's versions (diffusion samples when
-   `checkpoints/diffusion_ganstyle/ema_030000.pt` exists, otherwise GAN variations), as a whole
-   or letter by letter; a quality check that reads back every AI letter and swaps unreadable ones
-   for a version that reads correctly; and sliders: weight, slant, spacing, smoothness, bounce
-   and style strength (plainer <-> more like you).
-3. **Specimen**: the font's showcase page (alphabet, sizes, pangrams), saved as an image.
-4. **Download** the `.ttf` (to install) or `.woff2` (for websites).
+1. **Photo**: take or choose a photo of a rough sketch on paper (a few letters, a word or a
+   sentence; one letter works, five or more match you better). The app recognises the printable
+   sheet (`/sheet.pdf`) by its corner squares; anything else is read as letters on paper and
+   labelled by our character classifier.
+2. **Check your letters**: the photo with what was found; fix labels (or type what you wrote),
+   untick wrong ones, and make the font.
+3. **Studio**: your text written live on a notebook page. Slant, spacing and bounce move it
+   instantly (the page draws from the font's own outlines with the same math as the font file);
+   weight, smoothness and style strength apply when you let go. The AI's versions (diffusion
+   samples from `checkpoints/diffusion_large/` on a GPU, otherwise GAN variations) arrive in the
+   background; pick one, or single letters, or reshape any letter's outline. A quality check reads
+   back every AI letter and swaps unreadable ones for a version that reads correctly. "What the AI
+   saw" compares your handwriting with NIST writers and names the closest existing font.
+4. **Specimen** and **downloads**: `.ttf` (to install) and `.woff2` (for websites).
 
-Characters you drew are used exactly as drawn; the AI writes the rest in your style. Drawings
-and photos are never written to disk; letters and fonts are kept in memory for an hour.
+Your letters are used exactly as written; the AI writes the rest in your style. Photos are never
+written to disk; letters and fonts are kept in memory for an hour. On a laptop on battery the GPU
+may switch off: the app then uses GAN versions (plug in and restart it for the diffusion versions).
+The interface is set in Atkinson Hyperlegible (SIL OFL 1.1, `webapp/static/fonts/`).
 
 ## Collecting handwriting
 

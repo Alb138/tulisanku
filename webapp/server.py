@@ -1,25 +1,22 @@
-"""TULISANKU web app: draw a few letters, get your handwriting as a font - then shape it.
+"""TULISANKU web app: a photo of a rough handwriting sketch -> your handwriting as a font, shaped live.
 
-Letters come from the drawing pad, or from a photo of handwriting on paper (tulisanku.scan:
-the printable sheet, or letters anywhere, labelled by our character classifier); the person
-checks the letters found in the photo, and they are then sent like drawings.
+1. Photo: tulisanku.scan.read_photo reads the printable sheet (when its four corner squares are
+   found) or letters written anywhere (found, joined, sorted into lines, labelled by our
+   independently trained character classifier). The person checks the letters found.
+2. Font: the checked letters are converted exactly like the collected handwriting
+   (tulisanku.nist.place_writer: clean, size, baseline) -> the GAN reads the style and writes
+   every other character (cleaned of specks and haze) -> a TrueType font is built.
+3. Studio (tulisanku.studio):
+   - versions: the diffusion model writes alternative alphabets in the background, one after
+     another, while the person already works with the GAN's
+   - live preview: the page draws text from the font's outlines (/api/font/<id>/outlines) and
+     applies slant, spacing and bounce itself, so those sliders move the text instantly; the
+     downloadable font is rebuilt when a slider is let go
+   - quality check, letter picking, outline editor, specimen, TTF / WOFF2 downloads
 
-The page sends the drawn characters (PNG images from the drawing canvas). The server:
-  1. converts them exactly like the collected handwriting (tulisanku.nist.place_writer:
-     clean, scale so capitals are 36 px tall, rebuild the baseline) -> 64x64 glyphs
-  2. reads the person's style and generates every character with the GAN, removing specks
-     and haze (settings chosen by cross-validation over the people who drew for us)
-  3. keeps the drawn characters exactly as drawn and uses generated ones only for the rest
-  4. builds a TrueType font (tulisanku.font) and returns a preview of every glyph
-Then, in the studio (tulisanku.studio):
-  - versions: alternative AI alphabets (diffusion model samples, or GAN variations), to pick
-    as a whole or letter by letter
-  - design sliders: weight, slant, spacing, smoothness (font building) and style strength
-    (the AI's style code, moved towards or away from average handwriting)
-  - downloads: TrueType (.ttf, to install) and WOFF2 (.woff2, for websites)
-
-Drawings are processed in memory and never written to disk. The person's letters and fonts
-are kept in memory for an hour so they can be adjusted and downloaded, then forgotten.
+Each model has its own lock, held only while it generates: building fonts never waits for the GPU.
+Photos and letters are processed in memory and never written to disk; letters and fonts are
+kept for an hour so they can be adjusted and downloaded, then forgotten.
 
   python webapp/server.py           -> http://localhost:8001 (+ address for phones on the same Wi-Fi)
   python webapp/server.py --share   -> temporary public link through a Cloudflare tunnel
@@ -30,11 +27,11 @@ import io
 import re
 import secrets
 import sys
-import threading
 import time
 from pathlib import Path
 
 import numpy as np
+import torch
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from PIL import Image
 
@@ -44,10 +41,10 @@ from tulisanku.adapt import AdaptedGan  # noqa: E402
 from tulisanku.charset import CHAR_TO_INDEX, CHARSET  # noqa: E402
 from tulisanku.data import load_fonts  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
-from tulisanku.font import Design, font_bytes, make_font, outline, simplify  # noqa: E402
+from tulisanku.font import Design, font_bytes, glyph_outlines, make_font, outline, outline_data, simplify  # noqa: E402
 from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
 from tulisanku.nist import UPPER, place_writer  # noqa: E402
-from tulisanku.scan import INSET_MM, ScanError, read_freeform, read_sheet  # noqa: E402
+from tulisanku.scan import INSET_MM, ScanError, read_photo  # noqa: E402
 from tulisanku.studio import STRENGTH_LIMITS, Studio, word_image  # noqa: E402
 from tulisanku.template import BOX, PAGE_H, PAGE_W, box_positions  # noqa: E402
 from tulisanku.traits import TYPICAL_HEIGHT, FontMatcher, describe  # noqa: E402
@@ -62,7 +59,6 @@ ADAPTATION = dict(clean=True)  # chosen by 2-fold cross-validation (scripts/eval
 DIFFUSION = dict(checkpoint=ROOT / "checkpoints" / "diffusion_large" / "ema_030000.pt", guidance=5.0, n_steps=25)
 MIN_LETTERS = 1      # the models were trained with 1-8 reference letters; more letters, closer match
 GOOD_LETTERS = 5     # what the page encourages (NIST test writers: style score .614 with 1 letter, .650 with 5)
-SUGGESTED = "AgkR7"  # the five letters used in every experiment: 2 capitals, 2 lowercase, 1 digit
 PREVIEW_WORD = "Handgloves"
 STATIC = Path(__file__).parent / "static"
 SHEET = ROOT / "templates" / "tulisanku_sheet.pdf"
@@ -74,10 +70,9 @@ ID = r"[0-9a-f]{16}"
 Image.MAX_IMAGE_PIXELS = 40_000_000  # refuse absurd images before decoding them
 
 app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = 12 * 2**20  # 62 drawings of ~10-50 KB each, or one photo (shrunk by the page)
+app.config["MAX_CONTENT_LENGTH"] = 12 * 2**20  # one photo (shrunk by the page) or up to 62 letter crops
 sessions = {}  # id -> {"studio": tulisanku.studio.Session, "family": str, "created": time}
-fonts = {}     # id -> {"ttf": bytes, "woff2": bytes or None, "family": str, "created": time}
-model_lock = threading.Lock()  # one generation at a time on the GPU
+fonts = {}     # id -> {"ttf": bytes, "woff2": bytes or None, "outlines": dict, "family": str, "created": time}
 _studio = None
 _reader = None
 _matcher = None
@@ -98,19 +93,22 @@ def matcher():
     global _matcher
     if _matcher is None:
         try:
-            fonts, _, meta = load_fonts()
-            _matcher = FontMatcher(fonts, meta.family)
+            fonts_, _, meta = load_fonts()
+            _matcher = FontMatcher(fonts_, meta.family)
         except FileNotFoundError:
             _matcher = False
     return _matcher or None
 
 
 def studio() -> Studio:
+    """The GAN, plus the diffusion model for the versions when a GPU is there: on the processor a
+    diffusion version takes ~6 minutes (and slows everything else), so without a GPU the versions
+    are quick GAN variations instead (e.g. a laptop on battery that switches its GPU off)."""
     global _studio
     if _studio is None:
         gan = AdaptedGan(CHECKPOINT, **ADAPTATION)
         diffusion = None
-        if DIFFUSION["checkpoint"].exists():
+        if DIFFUSION["checkpoint"].exists() and torch.cuda.is_available():
             diffusion = DiffusionModel(DIFFUSION["checkpoint"], guidance=DIFFUSION["guidance"],
                                        n_steps=DIFFUSION["n_steps"])
         _studio = Studio(gan, diffusion, STYLE_STATS)
@@ -122,34 +120,34 @@ def version_info(name: str, i: int) -> dict:
     return {"name": name, "label": f"Version {'ABCD'[i]}", "model": model}
 
 
-def decode_drawing(data_url: str) -> np.ndarray:
-    """PNG data URL from the canvas -> ink image (ink = 255), like the collected drawings."""
+def decode_letter(data_url: str) -> np.ndarray:
+    """A letter cut out of the photo (PNG data URL, black on white) -> ink image (ink = 255)."""
     if not isinstance(data_url, str) or not data_url.startswith(PNG_PREFIX):
-        abort(400, "each drawing must be a PNG image")
+        abort(400, "each letter must be a PNG image")
     raw = base64.b64decode(data_url[len(PNG_PREFIX):], validate=True)
     if not raw.startswith(PNG_SIGNATURE):
-        abort(400, "each drawing must be a PNG image")
+        abort(400, "each letter must be a PNG image")
     image = Image.open(io.BytesIO(raw))
     if max(image.size) > 1024:
-        abort(400, "drawing too large")
+        abort(400, "letter image too large")
     return 255 - np.asarray(image.convert("L"))
 
 
 def decode_photo(data_url: str) -> Image.Image:
     if not isinstance(data_url, str) or not data_url.startswith(PHOTO_PREFIXES):
-        abort(400, "the photo must be a JPEG or PNG image")
+        abort(400, "The photo must be a JPEG or PNG image.")
     try:
         photo = Image.open(io.BytesIO(base64.b64decode(data_url.split(",", 1)[1], validate=True)))
         photo.load()
     except Exception:
-        abort(400, "could not open this photo - please try another one")
+        abort(400, "This photo could not be opened. Try another one.")
     if photo.format not in ("JPEG", "PNG") or min(photo.size) < 200:
-        abort(400, "the photo is too small - please take a sharper photo")
+        abort(400, "The photo is too small. Take a closer, sharper photo.")
     return photo
 
 
 def ink_png(ink: np.ndarray, pad: int = 6) -> str:
-    """Ink crop (ink = 255) -> black-on-white PNG data URL with a margin (sent back like a drawing)."""
+    """Ink crop (ink = 255) -> black-on-white PNG data URL with a margin."""
     return png_url(Image.fromarray(255 - np.pad(ink, pad)))
 
 
@@ -160,6 +158,26 @@ def thumbnail(darkness: np.ndarray, width: int = 900) -> str:
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=80)
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def letters_view(photo: Image.Image, shape: tuple, boxes: list, width: int = 1000) -> tuple:
+    """The person's own photo, cut to where the letters are (plus a margin), as a JPEG data URL,
+    and the letter boxes as fractions of that view. shape: (h, w) of the image the reader used."""
+    from PIL import ImageOps
+    h, w = shape
+    image = ImageOps.exif_transpose(photo).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[0] + b[2] for b in boxes), max(b[1] + b[3] for b in boxes)
+    pad = 0.6 * float(np.median([b[3] for b in boxes]))
+    x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+    view = image.crop((round(x0), round(y0), round(x1), round(y1)))
+    if view.width > width:
+        view = view.resize((width, round(view.height * width / view.width)), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    view.save(buffer, "JPEG", quality=85)
+    vw, vh = x1 - x0, y1 - y0
+    relative = [[(b[0] - x0) / vw, (b[1] - y0) / vh, b[2] / vw, b[3] / vh] for b in boxes]
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode(), relative
 
 
 def png_url(image) -> str:
@@ -178,13 +196,13 @@ def family_name(text) -> str:
 
 def forget_old():
     for store in (sessions, fonts):
-        for key in [k for k, v in store.items() if time.time() - v["created"] > KEEP_SECONDS]:
-            del store[key]
+        for key in [k for k, v in list(store.items()) if time.time() - v["created"] > KEEP_SECONDS]:
+            store.pop(key, None)
 
 
 def get_session(session_id: str) -> dict:
     if not re.fullmatch(ID, session_id) or session_id not in sessions:
-        abort(404, "this font session has expired - please draw your letters again")
+        abort(404, "This font has expired (fonts are kept for an hour). Start again with your photo.")
     return sessions[session_id]
 
 
@@ -196,11 +214,13 @@ def strength_of(body) -> float:
 
 
 def new_font(glyphs: np.ndarray, family: str, design: Design, edits: dict = None) -> dict:
-    """Build the font, keep it for an hour, and describe it for the page."""
+    """Build the font and its outline data (for the live preview), keep both for an hour."""
     t0 = time.time()
-    ttf = font_bytes(make_font(glyphs, family, design=design, edits=edits))
+    outlines = glyph_outlines(glyphs, design=design, edits=edits)
+    ttf = font_bytes(make_font(glyphs, family, design=design, outlines=outlines))
     font_id = secrets.token_hex(8)
-    fonts[font_id] = {"ttf": ttf, "woff2": None, "family": family, "created": time.time()}
+    fonts[font_id] = {"ttf": ttf, "woff2": None, "outlines": outline_data(outlines, design),
+                      "family": family, "created": time.time()}
     return {"id": font_id, "family": family, "seconds": round(time.time() - t0, 2),
             "glyphs": {c: png_url(g) for c, g in zip(CHARSET, glyphs)}}
 
@@ -218,7 +238,7 @@ def static_files(name):
 @app.get("/api/config")
 def config():
     s = studio()
-    return jsonify(chars=CHARSET, suggested=SUGGESTED, min_letters=MIN_LETTERS, good_letters=GOOD_LETTERS,
+    return jsonify(chars=CHARSET, min_letters=MIN_LETTERS, good_letters=GOOD_LETTERS,
                    versions=[version_info(v, i) for i, v in enumerate(s.versions)],
                    design={k: list(v) for k, v in Design.LIMITS.items()},
                    strength=list(STRENGTH_LIMITS) if s.has_strength else None)
@@ -232,76 +252,72 @@ def sheet():
 @app.post("/api/scan")
 def scan():
     """A photo of handwriting -> the letters found, for the person to check:
-    {letters: [{id, char, png, top3, confidence, use, box}], overview, summary}."""
+    {letters: [{id, char, png, top3, confidence, use, box}], overview, summary, mode}.
+    The printable sheet is recognised by its corner squares; anything else is read as letters on paper."""
     body = request.get_json(force=True, silent=True) or {}
-    mode = body.get("mode")
-    if mode not in ("sheet", "free"):
-        abort(400, "mode must be 'sheet' or 'free'")
     photo = decode_photo(body.get("image"))
+    text = str(body.get("text") or "")[:400]
     try:
-        if mode == "sheet":
-            glyphs, page = read_sheet(photo)
-            letters = []
-            for i, (char, ink) in enumerate(glyphs.items()):
-                left, top = box_positions()[char]
-                box = [(left + INSET_MM) / PAGE_W, (top + INSET_MM) / PAGE_H,
-                       (BOX - 2 * INSET_MM) / PAGE_W, (BOX - 2 * INSET_MM) / PAGE_H]
-                letters.append({"id": i, "char": char, "png": ink_png(ink), "top3": [[char, 1.0]],
-                                "confidence": 1.0, "use": True, "box": box})
-            summary = f"Found {len(letters)} filled boxes on the sheet."
-            overview = thumbnail(page, 700)
-        else:
-            text = str(body.get("text") or "")[:400]
-            with model_lock:
-                found, darkness, from_text = read_freeform(photo, reader(), text)
-            h, w = darkness.shape
-            letters, best = [], {}
-            for i, d in enumerate(found):
-                x, y, bw, bh = d.box
-                letters.append({"id": i, "char": d.label, "png": ink_png(d.ink), "confidence": round(d.confidence, 3),
-                                "top3": [[c, round(p, 3)] for c, p in d.top3], "use": False,
-                                "box": [x / w, y / h, bw / w, bh / h]})
-                if d.label not in best or d.confidence > letters[best[d.label]]["confidence"]:
-                    best[d.label] = i  # duplicates: the clearest one is used, the others offered
-            for i in best.values():
-                letters[i]["use"] = True
-            typed = [c for c in text if c in CHAR_TO_INDEX]
-            if from_text:
-                summary = f"Found {len(letters)} letters and labelled them from your text."
-            elif typed:
-                summary = (f"Found {len(letters)} letters, but your text has {len(typed)} - so the AI labelled "
-                           "them. Please check the labels.")
-            else:
-                summary = f"Found {len(letters)} letters; the AI labelled them. Please check the labels."
-            overview = thumbnail(darkness)
+        found = read_photo(photo, reader(), text)
     except ScanError as e:
-        abort(400, str(e))
+        abort(400, str(e)[0].upper() + str(e)[1:] + ".")
+    if found["mode"] == "sheet":
+        letters = []
+        for i, (char, ink) in enumerate(found["glyphs"].items()):
+            left, top = box_positions()[char]
+            box = [(left + INSET_MM) / PAGE_W, (top + INSET_MM) / PAGE_H,
+                   (BOX - 2 * INSET_MM) / PAGE_W, (BOX - 2 * INSET_MM) / PAGE_H]
+            letters.append({"id": i, "char": char, "png": ink_png(ink), "top3": [[char, 1.0]],
+                            "confidence": 1.0, "use": True, "box": box})
+        summary = f"This is the TULISANKU sheet: {len(letters)} filled boxes, each one already labelled."
+        overview = thumbnail(found["page"], 700)
+    else:
+        overview, boxes = letters_view(photo, found["darkness"].shape, [d.box for d in found["letters"]]) \
+            if found["letters"] else (thumbnail(found["darkness"]), [])
+        letters, best = [], {}
+        for i, (d, box) in enumerate(zip(found["letters"], boxes)):
+            letters.append({"id": i, "char": d.label, "png": ink_png(d.ink), "confidence": round(d.confidence, 3),
+                            "top3": [[c, round(p, 3)] for c, p in d.top3], "use": False, "box": box})
+            if d.label not in best or d.confidence > letters[best[d.label]]["confidence"]:
+                best[d.label] = i  # duplicates: the clearest one is used, the others offered
+        for i in best.values():
+            letters[i]["use"] = True
+        typed = [c for c in text if c in CHAR_TO_INDEX]
+        if found["from_text"]:
+            summary = f"Found {len(letters)} letters and labelled them from your text."
+        elif typed:
+            summary = (f"Found {len(letters)} letters, but your text has {len(typed)}, so the AI labelled them. "
+                       "Check the highlighted ones.")
+        else:
+            summary = f"Found {len(letters)} letters. The AI labelled them; check the highlighted ones."
     if not letters:
-        abort(400, "no letters found - use a dark pen, good light, and photograph the whole page")
-    return jsonify(letters=letters, overview=overview, summary=summary, mode=mode)
+        abort(400, "No letters found. Use a dark pen, good light, and photograph the whole page.")
+    return jsonify(letters=letters, overview=overview, summary=summary, mode=found["mode"])
 
 
 @app.post("/api/generate")
 def generate():
+    """The checked letters {char: PNG} -> the person's font, and the diffusion versions start in the background."""
     body = request.get_json(force=True, silent=True) or {}
-    drawings = body.get("glyphs")
-    if not isinstance(drawings, dict) or any(c not in CHAR_TO_INDEX for c in drawings):
-        abort(400, "glyphs must map characters (0-9, A-Z, a-z) to drawings")
-    if len(drawings) < MIN_LETTERS:
-        abort(400, "draw at least one character")
-    ink = {c: decode_drawing(url) for c, url in drawings.items()}
-    # Without a capital letter, the size of the font is estimated from how tall the drawn
+    letters = body.get("glyphs")
+    if not isinstance(letters, dict) or any(c not in CHAR_TO_INDEX for c in letters):
+        abort(400, "Letters must be labelled with one of 0-9, A-Z, a-z.")
+    if len(letters) < MIN_LETTERS:
+        abort(400, "Use at least one letter.")
+    ink = {c: decode_letter(url) for c, url in letters.items()}
+    # Without a capital letter, the size of the font is estimated from how tall the
     # characters usually are compared with capitals (NIST writers, tulisanku/traits.py).
     placed = place_writer(ink, typical=TYPICAL_HEIGHT)
     if placed is None or placed[1].sum() < MIN_LETTERS:
-        abort(400, "the drawings were empty - draw each character clearly")
+        abort(400, "The letters were empty. Retake the photo with a darker pen.")
     images, drawn = placed
     have_capital = any(c in UPPER for c, d in zip(CHARSET, drawn) if d)
 
     t0 = time.time()
-    with model_lock:
-        session = studio().start(images, drawn)
-        glyphs = studio().compose(session)
+    s = studio()
+    session = s.start(images, drawn)
+    glyphs = s.compose(session)
+    s.prepare(session, 1.0)  # the other versions, in the background
     family = family_name(body.get("name"))
     forget_old()
     session_id = secrets.token_hex(8)
@@ -317,34 +333,36 @@ def generate():
 
 @app.post("/api/session/<session_id>/versions")
 def versions(session_id):
-    """The versions' alphabets: a preview word and each AI-written glyph (for picking per letter).
-    {only: [names]} makes just those (the page asks for one at a time: a diffusion version takes
-    ~12 s on the laptop, so each appears as soon as it is ready)."""
+    """The versions that are ready (preview word + every AI-written glyph) and the ones still
+    being made in the background ({pending}); the page asks again every few seconds. Never waits."""
     entry = get_session(session_id)
     body = request.get_json(force=True, silent=True) or {}
     strength, session, s = strength_of(body), entry["studio"], studio()
-    only = body.get("only")
-    if only is not None and (not isinstance(only, list) or any(v not in s.versions for v in only)):
-        abort(400, "unknown version")
-    out = {}
+    have = set(body.get("have") or [])  # versions the page already has (at this strength): not sent again
+    s.prepare(session, strength)  # nothing new if this strength is already being made
+    ready, pending = {}, []
     for i, name in enumerate(s.versions):
-        if only is not None and name not in only:
+        if name in session.errors:
             continue
-        with model_lock:
-            alphabet = s.alphabet(session, name, strength)
-            composed = s.compose(session, default=name, strength=strength)
-        out[name] = {**version_info(name, i), "preview": png_url(word_image(composed, PREVIEW_WORD)),
-                     "glyphs": {c: png_url(g) for c, g, d in zip(CHARSET, alphabet, session.drawn) if not d}}
-    return jsonify(versions=out)
+        if not s.ready(session, name, strength):
+            pending.append(name)
+            continue
+        if name in have:
+            continue
+        alphabet = s.alphabet(session, name, strength)
+        composed = s.compose(session, default=name, strength=strength)
+        ready[name] = {**version_info(name, i), "preview": png_url(word_image(composed, PREVIEW_WORD)),
+                       "glyphs": {c: png_url(g) for c, g, d in zip(CHARSET, alphabet, session.drawn) if not d}}
+    return jsonify(versions=ready, pending=pending, failed=sorted(session.errors))
 
 
 def choices(body) -> tuple:
     """The person's choices from a request: (default version, picks {char: version}, strength, design)."""
-    versions = studio().versions
+    versions_ = studio().versions
     default = body.get("default", "gan")
     picks = body.get("picks") or {}
-    if default not in versions or not isinstance(picks, dict) \
-            or any(c not in CHAR_TO_INDEX or v not in versions for c, v in picks.items()):
+    if default not in versions_ or not isinstance(picks, dict) \
+            or any(c not in CHAR_TO_INDEX or v not in versions_ for c, v in picks.items()):
         abort(400, "unknown version")
     return default, picks, strength_of(body), Design.from_dict(body.get("design"))
 
@@ -355,11 +373,19 @@ def session_font(session_id):
     entry = get_session(session_id)
     body = request.get_json(force=True, silent=True) or {}
     default, picks, strength, design = choices(body)
-    with model_lock:
-        glyphs = studio().compose(entry["studio"], picks, default, strength)
+    glyphs = studio().compose(entry["studio"], picks, default, strength)
     family = family_name(body.get("name", entry["family"]))
     edits = entry["studio"].edits
     return jsonify(font=new_font(glyphs, family, design, edits), edited=sorted(edits))
+
+
+@app.get("/api/font/<font_id>/outlines")
+def font_outlines(font_id):
+    """The font's outlines and the numbers behind bounce, slant and spacing (tulisanku.font.outline_data),
+    so the page can draw text exactly like the font and move it with the sliders instantly."""
+    if not re.fullmatch(ID, font_id) or font_id not in fonts:
+        abort(404, "font not found")
+    return jsonify(fonts[font_id]["outlines"])
 
 
 @app.post("/api/session/<session_id>/outline")
@@ -376,8 +402,7 @@ def session_outline(session_id):
         polys = session.edits[char]
     else:
         default, picks, strength, design = choices(body)
-        with model_lock:
-            glyphs = studio().compose(session, picks, default, strength)
+        glyphs = studio().compose(session, picks, default, strength)
         polys = simplify(outline(glyphs[CHAR_TO_INDEX[char]], design))  # fewer points to drag
     return jsonify(char=char, edited=char in session.edits,
                    contours=[np.round(np.asarray(p), 1).tolist() for p in polys])
@@ -412,15 +437,13 @@ def session_audit(session_id):
     characters are swapped for a version that passes (returned as new picks)."""
     entry = get_session(session_id)
     default, picks, strength, design = choices(request.get_json(force=True, silent=True) or {})
-    with model_lock:
-        result = studio().audit(entry["studio"], reader(), picks, default, strength, design)
-    return jsonify(result)
+    return jsonify(studio().audit(entry["studio"], reader(), picks, default, strength, design))
 
 
 @app.get("/api/font/<font_id>.<ext>")
 def download(font_id, ext):
     if ext not in ("ttf", "woff2") or not re.fullmatch(ID, font_id) or font_id not in fonts:
-        abort(404, "font not found - it may have expired, please generate it again")
+        abort(404, "Font not found. It may have expired; start again with your photo.")
     font = fonts[font_id]
     if ext == "woff2" and font["woff2"] is None:
         from fontTools.ttLib import TTFont
@@ -438,7 +461,7 @@ def error(e):
 
 @app.errorhandler(500)
 def server_error(e):
-    return jsonify(error="something went wrong while making the font - please try again"), 500
+    return jsonify(error="Something went wrong while making the font. Try again."), 500
 
 
 if __name__ == "__main__":
@@ -452,12 +475,15 @@ if __name__ == "__main__":
     print(f"  quality check / photo labels: {reader().checkpoint.name}")
     print(f"  most similar font: {'ready' if matcher() else 'not available (no font dataset)'}")
     print(f"  versions: {', '.join(s.versions)}  ({'diffusion model' if s.diffusion else 'GAN variations'})")
+    if not torch.cuda.is_available():
+        print("  NOTE: no GPU found (on battery, the laptop may switch it off): the versions are GAN variations.\n"
+              "        Plug in the charger and restart the app for the diffusion versions.")
     print(f"\n  On this laptop:          http://localhost:{args.port}")
     print(f"  On phones (same Wi-Fi):  http://{lan_address()}:{args.port}\n", flush=True)
     tunnel = start_tunnel(args.port) if args.share else None
     from waitress import serve
     try:
-        serve(app, host="0.0.0.0", port=args.port)
+        serve(app, host="0.0.0.0", port=args.port, threads=8)
     finally:
         if tunnel:
             tunnel.terminate()

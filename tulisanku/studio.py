@@ -31,6 +31,7 @@ towards average handwriting (plainer); s > 1 exaggerates what makes the person's
 theirs. The letters the person drew are never changed.
 """
 import io
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,12 +64,20 @@ class Session:
     created: float = field(default_factory=time.time)
     cache: dict = field(default_factory=dict)  # (version, strength) -> [62, 64, 64] float16 AI alphabet
     edits: dict = field(default_factory=dict)  # char -> outline polygons (font units) from the glyph editor
+    job: int = 0                               # background version making: newest job number
+    job_strength: float = None                 # ... and the style strength it is making versions for
+    errors: dict = field(default_factory=dict)  # version -> why it could not be made
 
 
 class Studio:
+    """Generation is the only part that needs the models: each model has its own lock, so the GAN
+    (instant) never waits for a diffusion version (~12 s on the laptop), and building fonts,
+    composing alphabets and the quality check never wait for either once the versions exist."""
+
     def __init__(self, gan: AdaptedGan, diffusion: DiffusionModel = None, style_stats: Path = None,
                  restore_dots: bool = True):
         self.gan = gan
+        self.gan_lock, self.diffusion_lock = threading.Lock(), threading.Lock()
         self.restore_dots = restore_dots
         self.diffusion = diffusion if diffusion is not None and diffusion.shares_gan_code else None
         stats = torch.load(style_stats) if style_stats and Path(style_stats).exists() else {}
@@ -87,8 +96,37 @@ class Studio:
         return self.mean is not None
 
     def start(self, images: np.ndarray, drawn: np.ndarray) -> Session:
-        code = self.gan.style_code(images[np.flatnonzero(drawn)]).cpu()
+        with self.gan_lock:
+            code = self.gan.style_code(images[np.flatnonzero(drawn)]).cpu()
         return Session(images, drawn, code)
+
+    @staticmethod
+    def _key(version: str, strength: float) -> tuple:
+        return version, round(float(np.clip(strength, *STRENGTH_LIMITS)), 2)
+
+    def ready(self, session: Session, version: str, strength: float = 1.0) -> bool:
+        return self._key(version, strength) in session.cache
+
+    def prepare(self, session: Session, strength: float = 1.0):
+        """Make every version in a background thread, one after another, so they appear as they
+        are ready. A newer call (another style strength) makes the older job stop before its next version."""
+        strength = self._key("gan", strength)[1]
+        if session.job_strength == strength:
+            return
+        session.job += 1
+        session.job_strength = strength
+        job = session.job
+
+        def work():
+            for version in self.versions:
+                if session.job != job:
+                    return
+                try:
+                    self.alphabet(session, version, strength)
+                except Exception as e:  # shown as "could not be made"; the other versions go on
+                    session.errors[version] = str(e)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _code(self, session: Session, strength: float, neighbour: int = None) -> torch.Tensor:
         """The style code to draw with: blended with the n-th most similar writer (if asked),
@@ -105,18 +143,21 @@ class Studio:
         """The AI's 62 glyphs [62, 64, 64] (ink 0..1) for one version; computed once per session."""
         if version not in self.versions:
             raise KeyError(version)
-        strength = round(float(np.clip(strength, *STRENGTH_LIMITS)), 2)
-        key = (version, strength)
+        key = self._key(version, strength)
+        strength = key[1]
         if key not in session.cache:
-            if version == "gan":
-                glyphs = self.gan.draw(self._code(session, strength), ALL)
-            elif version.startswith("gan-"):
-                glyphs = self.gan.draw(self._code(session, strength, int(version[4:])), ALL)
-            else:
-                glyphs = self.diffusion.versions(self._code(session, strength), [int(version.split("-")[1])])[0]
-            if self.restore_dots:
-                glyphs = np.stack([restore_dot(g, c) for g, c in zip(glyphs, CHARSET)])
-            session.cache[key] = self.gan.postprocess(glyphs, ALL).astype(np.float16)
+            lock = self.diffusion_lock if version.startswith("diffusion") else self.gan_lock
+            with lock:
+                if key not in session.cache:  # another thread may have made it while this one waited
+                    if version == "gan":
+                        glyphs = self.gan.draw(self._code(session, strength), ALL)
+                    elif version.startswith("gan-"):
+                        glyphs = self.gan.draw(self._code(session, strength, int(version[4:])), ALL)
+                    else:
+                        glyphs = self.diffusion.versions(self._code(session, strength), [int(version.split("-")[1])])[0]
+                    if self.restore_dots:
+                        glyphs = np.stack([restore_dot(g, c) for g, c in zip(glyphs, CHARSET)])
+                    session.cache[key] = self.gan.postprocess(glyphs, ALL).astype(np.float16)
         return session.cache[key].astype(np.float32)
 
     def audit(self, session: Session, reader, picks: dict = None, default: str = "gan", strength: float = 1.0,

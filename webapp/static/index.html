@@ -2,208 +2,169 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TULISANKU · Your handwriting as a font</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b5cad'/%3E%3Cpath d='M18 46 L32 14 L46 46 M24 34 H40' stroke='white' stroke-width='6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23FBFCFE'/%3E%3Cpath d='M0 46h64' stroke='%23A9C7E8' stroke-width='3'/%3E%3Cpath d='M14 0v64' stroke='%23E0525A' stroke-width='3'/%3E%3Cpath d='M22 44c6-20 10-28 13-28s3 16 5 28m-15-10h16' stroke='%231D3C8F' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <main>
-    <section id="intro">
-      <h1>TULISANKU</h1>
-      <p class="lead">Draw a few letters. Get your whole handwriting as a font you can type with.</p>
-      <ol class="steps">
-        <li><strong>Draw</strong> a few characters here - even one works, five or more match you better - or
-          <strong>photograph</strong> letters you wrote on paper.</li>
-        <li><strong>AI</strong> learns your style and writes every other letter and digit.</li>
-        <li><strong>Shape</strong> it: pick a version, adjust weight, slant and spacing.</li>
-        <li><strong>Type</strong> with your handwriting in Word, Docs or any app.</li>
-      </ol>
-      <label class="field">Name your font
-        <input id="name" maxlength="30" placeholder="My Handwriting" autocomplete="off">
-      </label>
-      <div class="choices">
-        <button id="start" class="choice"><strong>Draw here</strong><span>with your finger, pen or mouse</span></button>
-        <button id="upload-start" class="choice secondary"><strong>Upload a photo</strong><span>of letters written on paper</span></button>
+  <!-- 1. Home: one job, a photo of a rough sketch -->
+  <main id="home" class="screen">
+    <header class="masthead"><span class="wordmark">Tulisanku</span></header>
+    <section class="page home-page" aria-labelledby="home-title">
+      <h1 id="home-title" class="hand">Sketch a few letters on paper.<br>Get your handwriting as a font.</h1>
+      <p class="lead">Take a photo of a rough sketch: a few letters, a word or a whole sentence. TULISANKU learns
+        how you write and writes every other letter in your style.</p>
+      <div id="drop" class="drop">
+        <label class="button primary camera">Take a photo
+          <input id="camera" type="file" accept="image/*" capture="environment">
+        </label>
+        <label class="button">Choose a photo
+          <input id="gallery" type="file" accept="image/*">
+        </label>
+        <span class="drop-hint">or drop a photo here</span>
       </div>
-      <p class="note">Your drawings are only used to make your font. They are never saved to disk;
-        your letters and font are kept in memory for an hour so you can adjust them, then forgotten.</p>
+      <ul class="margin-notes">
+        <li>Use a dark pen and leave small gaps between letters.</li>
+        <li>Fit the whole sketch in the photo, in good light.</li>
+        <li>For the cleanest result, <a href="/sheet.pdf" target="_blank" rel="noopener">print the TULISANKU sheet</a>
+          and write one letter per box.</li>
+      </ul>
+      <p class="fineprint">Your photo is only used to read your letters. Nothing is saved to disk; your font is kept for
+        an hour so you can adjust it, then forgotten.</p>
     </section>
+  </main>
 
-    <section id="draw" hidden>
-      <div class="top">
-        <span id="count"></span>
-        <span id="hint"></span>
-      </div>
-      <p class="prompt">Write <strong id="char"></strong> resting on the line, as you normally would.</p>
-      <canvas id="pad" width="512" height="512"></canvas>
-      <div class="buttons">
-        <button id="undo" class="secondary">Undo</button>
-        <button id="clear" class="secondary">Clear</button>
-        <button id="skip" class="secondary">Skip</button>
-        <button id="next">Save</button>
-      </div>
-      <p id="status"></p>
-      <div id="strip" aria-label="Characters drawn so far"></div>
-      <button id="generate" class="wide" disabled>Generate my font</button>
-      <p class="note" id="generate-hint"></p>
-    </section>
-
-    <section id="upload" hidden>
-      <h2>Upload a photo of your handwriting</h2>
-      <div class="modes" role="radiogroup" aria-label="What is on the paper">
-        <label class="mode"><input type="radio" name="mode" value="free" checked>
-          <span><strong>Letters on any paper</strong>
-          <span class="note">Write letters or a sentence with a dark pen. Leave small gaps between letters
-            (not joined-up writing).</span></span></label>
-        <label class="mode"><input type="radio" name="mode" value="sheet">
-          <span><strong>The TULISANKU sheet</strong>
-          <span class="note">Most reliable: <a href="/sheet.pdf" target="_blank" rel="noopener">print the sheet</a>,
-            write one character in each box, photograph the whole page.</span></span></label>
-      </div>
-      <label class="field" id="text-field">What did you write? <span class="note">(optional - lets the app label
-        every letter exactly)</span>
-        <input id="photo-text" placeholder="e.g. The quick brown fox jumps over the lazy dog" autocomplete="off">
-      </label>
-      <label class="file">
-        <input id="photo" type="file" accept="image/*">
-        <span id="photo-label">Choose or take a photo</span>
-      </label>
-      <img id="photo-preview" class="photo-preview" alt="Your photo" hidden>
-      <div class="buttons two">
-        <button id="upload-back" class="secondary">Back</button>
-        <button id="scan" disabled>Read my letters</button>
-      </div>
-      <p class="note">Tips: flat paper, good light, the whole page in the photo, no shadow across the writing.
-        The photo is only used to read your letters and is not stored.</p>
-    </section>
-
-    <section id="review" hidden>
-      <h2>Check your letters</h2>
-      <p id="review-summary"></p>
-      <div class="overview"><img id="overview" alt="What the app read from your photo"><div id="overview-boxes"></div></div>
-      <p class="note">Fix any wrong label by typing the right character, or tap one of the AI's guesses.
-        Untick letters you don't want to use. Orange = the AI is unsure.</p>
-      <div id="letters" class="letters"></div>
-      <p class="note" id="review-hint"></p>
-      <div class="buttons two">
-        <button id="review-draw" class="secondary">Add letters by drawing</button>
-        <button id="review-generate">Generate my font</button>
-      </div>
-    </section>
-
-    <section id="working" hidden>
-      <div class="spinner" aria-hidden="true"></div>
-      <p class="lead" id="working-title">Learning your handwriting…</p>
-      <p class="note" id="working-note">The AI reads your style from the letters you drew and writes the rest.</p>
-    </section>
-
-    <section id="result" hidden>
-      <div class="result-head">
-        <input id="family" class="family" maxlength="30" aria-label="Font name" autocomplete="off">
-        <div class="downloads">
-          <a id="download" class="button" download>Download .ttf</a>
-          <a id="download-woff2" class="button secondary" download title="For websites">.woff2</a>
+  <!-- 2. Reading the photo, then checking the letters -->
+  <main id="review" class="screen" hidden>
+    <header class="masthead"><span class="wordmark">Tulisanku</span>
+      <button id="review-back" class="link">Use another photo</button></header>
+    <section class="page review-page" aria-labelledby="review-title">
+      <h1 id="review-title" class="hand">Check your letters</h1>
+      <p id="review-summary" class="lead" aria-live="polite">Reading your sketch…</p>
+      <div id="photo" class="photo"><div class="photo-inner">
+        <img id="overview" alt="Your sketch, with the letters that were found"><div id="boxes"></div>
+        <div id="scanning" class="scanning" aria-hidden="true"></div></div></div>
+      <div id="letters" class="letters" aria-label="Letters found in your photo"></div>
+      <details class="typed">
+        <summary>Labels wrong? Type what you wrote</summary>
+        <div class="typed-row">
+          <input id="typed" placeholder="e.g. Halo semuanya" autocomplete="off" aria-label="What you wrote">
+          <button id="reread">Read again</button>
         </div>
+      </details>
+      <p id="review-hint" class="hint"></p>
+      <div class="actions">
+        <label class="field">Font name <input id="name" maxlength="30" placeholder="My Handwriting" autocomplete="off"></label>
+        <button id="make" class="primary">Make my font</button>
       </div>
-      <div class="tabs" role="tablist">
-        <button role="tab" id="tab-studio" aria-selected="true" aria-controls="panel-studio">Studio</button>
-        <button role="tab" id="tab-specimen" aria-selected="false" aria-controls="panel-specimen">Specimen</button>
-      </div>
+    </section>
+  </main>
 
-      <div id="panel-studio" role="tabpanel">
-        <textarea id="sample" class="in-font" rows="3" spellcheck="false">The quick brown fox jumps over the lazy dog. Halo, semuanya - apa kabar.</textarea>
-        <div class="row">
-          <label class="size">Size <input id="size" type="range" min="24" max="96" value="48"></label>
-          <span id="updating" class="note" aria-live="polite"></span>
+  <!-- 3. The studio -->
+  <main id="studio" class="screen" hidden>
+    <header class="masthead studio-head">
+      <span class="wordmark small">Tulisanku</span>
+      <input id="family" class="family" maxlength="30" aria-label="Font name" autocomplete="off">
+      <div class="downloads">
+        <a id="download" class="button primary" download>Download font</a>
+        <a id="download-woff2" class="button" download title="For websites">Web font</a>
+        <button id="new-sketch" class="link">New sketch</button>
+      </div>
+    </header>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-studio" aria-selected="true" aria-controls="panel-studio">Studio</button>
+      <button role="tab" id="tab-specimen" aria-selected="false" aria-controls="panel-specimen">Specimen</button>
+    </div>
+
+    <div id="panel-studio" class="studio" role="tabpanel">
+      <section class="notebook" aria-label="Live preview">
+        <canvas id="preview" aria-label="Your text, written in your font"></canvas>
+        <div class="write-row">
+          <textarea id="sample" rows="2" spellcheck="false" aria-label="Text to write">Halo semuanya, ini tulisanku. Now it's a font you can type with.</textarea>
+          <label class="size">Size <input id="size" type="range" min="18" max="72" value="34"></label>
         </div>
+        <p id="status" class="status" aria-live="polite"></p>
+      </section>
 
-        <section id="saw" class="saw" aria-labelledby="saw-title">
-          <h3 id="saw-title">What the AI saw in your handwriting</h3>
-          <div id="traits" class="traits"></div>
-          <div id="nearest" class="nearest" hidden>
-            <span class="note">Most similar existing font</span>
-            <strong id="nearest-name"></strong>
-            <img id="nearest-preview" alt="">
-          </div>
-          <p id="size-note" class="note" hidden>You drew no capital letter, so the size of your font was estimated
-            from how tall your letters usually are compared with capitals. Draw a capital to make it exact.</p>
+      <aside class="case" aria-label="Controls">
+        <section class="group">
+          <h2>Pen</h2>
+          <div id="pen" class="sliders"></div>
+          <button id="reset-design" class="link">Reset pen</button>
         </section>
 
-        <h3>Versions <span id="versions-status" class="note"></span></h3>
-        <p class="note">Different ways the AI could write your missing letters. Pick one; you can still
-          choose single letters from other versions below.</p>
-        <div id="versions" class="versions"></div>
+        <section class="group">
+          <h2>Versions</h2>
+          <p class="hint">Different ways the AI could write the letters you didn't. Pick one, or single letters below.</p>
+          <div id="versions" class="versions"></div>
+        </section>
 
-        <h3>Design</h3>
-        <div id="design" class="design"></div>
-        <button id="reset-design" class="secondary small">Reset design</button>
-
-        <h3>Letters</h3>
-        <div id="audit" class="audit" aria-live="polite">
-          <p id="audit-text"></p>
-          <button id="audit-again" class="secondary small">Check again</button>
-        </div>
-        <div id="grid"></div>
-        <div id="picker" class="picker" hidden>
-          <p id="picker-text"></p>
-          <div id="picker-options" class="picker-options"></div>
-          <div class="buttons three">
-            <button id="picker-edit" class="secondary">Edit shape</button>
-            <button id="picker-draw" class="secondary">Draw it myself</button>
-            <button id="picker-close" class="secondary">Close</button>
+        <section class="group">
+          <h2>Letters</h2>
+          <p id="audit" class="audit" aria-live="polite"></p>
+          <div id="grid" class="grid"></div>
+          <div id="picker" class="picker" hidden>
+            <p id="picker-text"></p>
+            <div id="picker-options" class="picker-options"></div>
+            <div class="picker-actions">
+              <button id="picker-edit">Edit shape</button>
+              <button id="picker-close" class="link">Close</button>
+            </div>
           </div>
-        </div>
-        <div id="editor" class="editor" hidden>
-          <p>Drag the points to reshape <strong id="editor-char"></strong>. Double-click a point to remove it.
-            <span class="note">Slant, bounce and spacing still apply; weight and smoothness no longer change an edited letter.</span></p>
-          <svg id="editor-svg" viewBox="-60 -880 1360 1320" role="img" aria-label="Outline editor">
-            <g transform="scale(1,-1)">
-              <line class="guide" x1="-60" x2="1300" y1="0" y2="0"></line>
-              <line class="guide faint" x1="-60" x2="1300" y1="700" y2="700"></line>
-              <g id="editor-shape"></g>
-            </g>
-          </svg>
-          <div class="buttons three">
-            <button id="editor-reset" class="secondary">Undo my edits</button>
-            <button id="editor-cancel" class="secondary">Cancel</button>
-            <button id="editor-save">Save letter</button>
-          </div>
-        </div>
-        <p class="note"><span class="badge">AI</span> marks letters the AI wrote; the others are exactly
-          as you drew them. Tap a letter to pick another version, edit its shape, or draw it yourself;
-          ✎ marks letters you edited. A red outline marks a letter the quality check found hard to read.</p>
-        <div class="buttons two">
-          <button id="more" class="secondary">Draw more</button>
-          <button id="restart" class="secondary">Start over</button>
-        </div>
-      </div>
+          <p class="hint">Letters with a blue corner were written by the AI; the others are yours, as you wrote them.
+            A yellow letter is hard to read: tap it to pick another version or reshape it.</p>
+        </section>
 
-      <div id="panel-specimen" role="tabpanel" hidden>
-        <div id="specimen" class="specimen">
-          <p id="spec-name" class="spec-name in-font"></p>
-          <p class="spec-meta"><span id="spec-meta"></span></p>
-          <p class="spec-alphabet in-font">ABCDEFGHIJKLM<br>NOPQRSTUVWXYZ<br>abcdefghijklm<br>nopqrstuvwxyz<br>0123456789 .,:;-'</p>
-          <div id="spec-waterfall" class="spec-waterfall"></div>
-          <p class="spec-label">Pangrams</p>
-          <p class="in-font spec-pangram">Sphinx of black quartz, judge my vow.</p>
-          <p class="in-font spec-pangram">Muharjo seorang xenofobia universal yang takut pada warga jazirah, contohnya Qatar.</p>
-          <p class="spec-label">Try it</p>
-          <p class="in-font spec-tester" contenteditable="true" spellcheck="false">Tulis apa saja di sini - type anything here.</p>
-        </div>
-        <div class="buttons two">
-          <button id="theme" class="secondary">Dark background</button>
-          <button id="save-specimen" class="secondary">Save as image</button>
-        </div>
-      </div>
+        <section id="saw" class="group saw">
+          <h2>What the AI saw</h2>
+          <div id="traits" class="traits"></div>
+          <p id="nearest" class="nearest" hidden>Closest existing font: <strong id="nearest-name"></strong>
+            <img id="nearest-preview" alt=""></p>
+          <p id="size-note" class="hint" hidden>Your photo had no capital letter, so the size of the letters was
+            estimated. A capital makes it exact.</p>
+        </section>
+      </aside>
+    </div>
 
-      <p class="note">To install: double-click the downloaded .ttf and choose <em>Install</em>, then pick
-        <strong id="family-again"></strong> in Word or any other app. The .woff2 file is for websites.
-        The font is released under the SIL Open Font License 1.1. Characters other than 0-9, A-Z, a-z and
-        <code>. , : ; - '</code> are not included yet.</p>
-    </section>
-    <p id="error" role="alert" hidden></p>
+    <div id="panel-specimen" class="specimen-wrap" role="tabpanel" hidden>
+      <article id="specimen" class="page specimen">
+        <p id="spec-name" class="spec-name in-font"></p>
+        <p id="spec-meta" class="spec-meta"></p>
+        <p class="spec-alphabet in-font">ABCDEFGHIJKLM<br>NOPQRSTUVWXYZ<br>abcdefghijklm<br>nopqrstuvwxyz<br>0123456789 .,:;-'</p>
+        <div id="spec-waterfall" class="spec-waterfall"></div>
+        <p class="in-font spec-pangram">Sphinx of black quartz, judge my vow.</p>
+        <p class="in-font spec-pangram">Muharjo seorang xenofobia universal yang takut pada warga jazirah, contohnya Qatar.</p>
+        <p class="in-font spec-tester" contenteditable="true" spellcheck="false">Tulis apa saja di sini.</p>
+      </article>
+      <div class="spec-actions">
+        <button id="save-specimen">Save as image</button>
+        <p class="hint">To install: open the downloaded .ttf and choose Install, then pick
+          <strong id="family-again"></strong> in Word or any other app. The web font is for websites. Your font is
+          released under the SIL Open Font License 1.1 (TULISANKU learned from fonts under that license).</p>
+      </div>
+    </div>
   </main>
-  <script src="/static/app.js"></script>
+
+  <!-- The outline editor -->
+  <dialog id="editor" class="editor" aria-labelledby="editor-title">
+    <h2 id="editor-title">Reshape <span id="editor-char"></span></h2>
+    <p class="hint">Drag the points. Double-click a point to remove it. Slant, spacing and bounce still apply.</p>
+    <svg id="editor-svg" viewBox="-60 -880 1360 1320" role="img" aria-label="Outline of the letter">
+      <g transform="scale(1,-1)">
+        <line class="rule" x1="-60" x2="1300" y1="0" y2="0"></line>
+        <line class="rule faint" x1="-60" x2="1300" y1="700" y2="700"></line>
+        <g id="editor-shape"></g>
+      </g>
+    </svg>
+    <div class="editor-actions">
+      <button id="editor-reset" class="link">Undo my changes</button>
+      <button id="editor-cancel">Cancel</button>
+      <button id="editor-save" class="primary">Save letter</button>
+    </div>
+  </dialog>
+
+  <p id="error" class="error" role="alert" hidden></p>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>
