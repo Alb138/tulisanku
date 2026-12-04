@@ -7,6 +7,8 @@ as the GAN experiments (k = 5 random reference letters per writer, the rest gene
                   away from average handwriting does to legibility and style
   dots            AI-written i and j with a solid dot, without and with restore_dot
   audit           the quality check, deciding with the independent audit classifier
+  suggested       the clearer style the app offers when many AI letters fail at full style
+                  (Studio.suggest_strength), alone and with the quality check at that strength
                   (checkpoints/audit_classifier.pt) and scored with the evaluation classifier;
                   skipped until the audit classifier is trained
   size            (--size) fonts from letters without a capital: how far the capital height
@@ -123,14 +125,20 @@ def main():
         variants["gan, no dot repair"] = studio.alphabet(session, "gan")
         studio.restore_dots = True
         session.cache.clear()
+        start = None
         if audit_reader is not None:  # decided by the audit classifier, scored below by the evaluation one
             picks = studio.audit(session, audit_reader)["picks"]
             variants["gan + audit"] = studio.compose(session, picks, "gan")
+            # the clearer style the app offers (one click), then the quality check at that strength
+            start = studio.suggest_strength(session, audit_reader)
+            variants["suggested strength"] = studio.alphabet(session, "gan", start)
+            picks = studio.audit(session, audit_reader, strength=start)["picks"]
+            variants["suggested strength + audit"] = studio.compose(session, picks, "gan", start)
 
         ij = np.intersect1d(targets, IJ)
         for name, alphabet in variants.items():
             pred = alphabet[targets]
-            row = {"writer": writer, "variant": name, **scores(pred, glyphs[targets]),
+            row = {"writer": writer, "variant": name, "start": start, **scores(pred, glyphs[targets]),
                    **reader.scores(pred, targets), **gallery.score(writer, pred, targets)}
             if len(ij):
                 row["ij_dot"] = float(np.mean([has_dot(alphabet[c]) for c in ij]))
@@ -147,6 +155,9 @@ def main():
     df = pd.DataFrame(rows)
     df.to_csv(out, index=False)
     print(f"\n{out}\n", df.groupby("variant", sort=False)[METRICS + ["ij_dot", "ij_legible"]].mean().round(3).to_string())
+    if df["start"].notna().any():
+        starts = df.drop_duplicates("writer")["start"]
+        print(f"\nsuggested strength (people):{starts.value_counts().sort_index(ascending=False).to_dict()}")
 
 
 if __name__ == "__main__":

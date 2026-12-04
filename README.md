@@ -149,8 +149,12 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
    weight, smoothness and style strength apply when you let go. The AI's versions (diffusion
    samples from `checkpoints/diffusion_large/` on a GPU, otherwise GAN variations) arrive in the
    background; pick one, or single letters, or reshape any letter's outline. A quality check reads
-   back every AI letter and swaps unreadable ones for a version that reads correctly. "What the AI
-   saw" compares your handwriting with NIST writers and names the closest existing font.
+   back every AI letter (and checks that it sits on the line) and swaps failing ones for a version
+   that passes. When a few letters with strong features (a name, a very thin pen, very small
+   lowercase) make the AI write many letters badly at full style, the app offers a clearer, plainer
+   style with one click (`Studio.suggest_strength`; measured with `scripts/evaluate_studio.py --set
+   drawn`: for the people it is offered to, readable AI letters 85% -> 94%, but less like them).
+   "What the AI saw" compares your handwriting with NIST writers and names the closest existing font.
 4. **Specimen** and **downloads**: `.ttf` (to install) and `.woff2` (for websites).
 
 Your letters are used exactly as written; the AI writes the rest in your style. Photos are never

@@ -20,10 +20,21 @@ there is none (restore_dot). Measured on NIST validation writers by scripts/eval
 
 Audit and fix (audit): the finished font is drawn back into images (Pillow's FreeType renderer,
 in the dataset layout) and every AI-written character is checked: is it there at all, does it
-fit on the line, is it in one piece (two for i and j), and does our character classifier read
+fit on the line, does it sit on the line (not floating above it, not hanging below unless it is
+g j p q y J Q f), is it in one piece (two for i and j), and does our character classifier read
 it as the intended character (look-alikes such as o/O/0 count as right)? A failing character is
 tried in the other versions; the first version that passes replaces it, and characters no
-version fixes are reported, so the person can pick or draw them.
+version fixes are reported, so the person can pick or reshape them.
+
+A clearer style, suggested (suggest_strength): from a few letters with strong features (very
+small lowercase, a very thin pen, a name instead of a pangram), the GAN at full style can break
+many of the letters it has never seen (on the 32 drawn sessions with 5 letters, 11 had 28-88% of
+their AI letters fail the check). Pulling the style towards average handwriting fixes them (one
+photo of a name: 51% failing at 1.0, 8% at 0.75), but the letters look less like the person:
+for the 14 drawn sessions it applies to, readable AI letters 0.852 -> 0.936 and style percentile
+0.860 -> 0.613 (scripts/evaluate_studio.py --set drawn, with the quality check). So the app
+starts at full style and, when more than START_FAILS of the GAN's letters fail, offers the
+highest strength at which at most START_FAILS fail; the person decides.
 
 Style strength s (the AI slider): code = mean + s * (code - mean), where mean is the average
 style code of NIST training writers (scripts/style_stats.py). s < 1 moves the AI letters
@@ -52,6 +63,10 @@ RENDER_PX = round(1000 * CAP_HEIGHT / 700)  # font size at which a capital (700 
 
 ALL = np.arange(len(CHARSET))
 STRENGTH_LIMITS = (0.5, 1.3)  # at 1.5 strokes broke up and legibility fell (0.88 -> 0.68 on a test writer)
+START_STEPS = (1.0, 0.9, 0.8, 0.75, 0.65, 0.5)  # strengths tried for the suggestion, most like the person first
+START_FAILS = 0.15      # suggest the first of them at which at most this share of AI letters fails
+SITS_LOW = "gjpqyJQf"   # characters that may hang below the line
+OFF_LINE = 0.3          # floating above / hanging below the line by more than this x capital height
 N_VERSIONS = 3          # alternatives besides "gan"
 BLEND = 0.5             # "gan-N" fallback versions: how far towards the similar writer's code
 
@@ -160,6 +175,29 @@ class Studio:
                     session.cache[key] = self.gan.postprocess(glyphs, ALL).astype(np.float16)
         return session.cache[key].astype(np.float32)
 
+    def fails(self, session: Session, reader, strength: float = 1.0) -> int:
+        """How many of the GAN's AI-written letters fail the check at this strength (on the glyph
+        images, as the font draws them; ~0.05 s)."""
+        ai = np.flatnonzero(~session.drawn)
+        glyphs = self.alphabet(session, "gan", strength)[ai]
+        return sum(r is not None for r in check(glyphs, np.zeros(len(ai), bool), [CHARSET[i] for i in ai], reader))
+
+    def suggest_strength(self, session: Session, reader) -> float:
+        """The clearer style to offer (see the module notes): the first of START_STEPS at which at
+        most START_FAILS of the GAN's AI letters fail the check, else the one with the fewest
+        failures; 1.0 means there is nothing to suggest."""
+        n = int((~session.drawn).sum())
+        if not n:
+            return 1.0
+        best = None
+        for strength in START_STEPS:
+            fails = self.fails(session, reader, strength)
+            if fails <= START_FAILS * n:
+                return strength
+            if best is None or fails < best[0]:
+                best = (fails, strength)
+        return best[1]
+
     def audit(self, session: Session, reader, picks: dict = None, default: str = "gan", strength: float = 1.0,
               design: Design = Design()) -> dict:
         """Check every AI-written character of the font as it will be downloaded; swap failing
@@ -232,10 +270,16 @@ def check(rendered: np.ndarray, clipped: np.ndarray, chars, reader) -> list:
     for img, clip, char, r in zip(rendered, clipped, chars, read):
         ink = img > 0.5
         pieces = ndimage.label(ink, structure=np.ones((3, 3)))[1]
+        rows = np.flatnonzero(ink.any(axis=1))
+        bottom = rows[-1] - BASELINE_ROW if len(rows) else 0   # + = below the line
         if ink.sum() < 8:
             reasons.append("missing")
         elif clip:
             reasons.append("too big for the line")
+        elif bottom < -OFF_LINE * CAP_HEIGHT:
+            reasons.append("floats above the line")
+        elif bottom > OFF_LINE * CAP_HEIGHT and char not in SITS_LOW:
+            reasons.append("hangs below the line")
         elif pieces >= (2 if char in "ij" else 1) + 2:
             reasons.append("broken into pieces")
         elif GROUP[r] != GROUP[CHARSET.index(char)]:

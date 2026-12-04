@@ -325,6 +325,13 @@ def generate():
     session = s.start(images, drawn)
     glyphs = s.compose(session)
     s.prepare(session, 1.0)  # the other versions, in the background
+    # full style first; if it leaves many of the AI's letters hard to read, offer a clearer style
+    # (Studio.suggest_strength): the person decides, with one click
+    clearer = None
+    if s.has_strength:
+        suggested = s.suggest_strength(session, reader())
+        if suggested < 1:
+            clearer = {"strength": suggested, "hard": s.fails(session, reader()), "of": int((~drawn).sum())}
     family = family_name(body.get("name"))
     forget_old()
     session_id = secrets.token_hex(8)
@@ -335,7 +342,7 @@ def generate():
         name, font_glyphs = matcher().nearest(images, drawn)
         saw["nearest"] = {"name": name, "preview": png_url(word_image(font_glyphs, PREVIEW_WORD))}
     return jsonify(session=session_id, drawn={c: bool(d) for c, d in zip(CHARSET, drawn)},
-                   font=font, saw=saw, seconds=round(time.time() - t0, 1))
+                   font=font, saw=saw, clearer=clearer, seconds=round(time.time() - t0, 1))
 
 
 @app.post("/api/session/<session_id>/versions")

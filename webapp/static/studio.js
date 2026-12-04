@@ -40,21 +40,13 @@ export function setupStudio(cfg, newSketch) {
 export async function openStudio(data, family) {
   session = data.session;
   drawnFlags = data.drawn;
-  // the server starts plainer than full style when full style made too many AI letters unreadable
-  const start = data.strength ?? 1;
-  choice = { default: "gan", picks: {}, strength: start, design: {} };
+  choice = { default: "gan", picks: {}, strength: 1, design: {} };
   versions = {}; pending = config.versions.map((v) => v.name); failed = [];
   flagged = {}; edited = new Set(); pickerChar = null; auditDone = false;
   $("picker").hidden = true;
-  for (const input of $("pen").querySelectorAll("input")) {
-    if (input.dataset.key === "strength") input.dataset.default = start;   // "Reset pen" comes back here
-    input.value = input.dataset.default;
-    input.dispatchEvent(new Event("input"));
-  }
-  $("strength-note").hidden = start >= 1;
-  $("strength-note").textContent = start >= 1 ? ""
-    : `"Your style" starts at ${start} instead of 1: at full style, too many of the letters the AI writes for you `
-      + "were hard to read. Slide it right for letters more like yours.";
+  for (const input of $("pen").querySelectorAll("input")) { input.value = input.dataset.default; input.dispatchEvent(new Event("input")); }
+  clearer = data.clearer || null;   // full style left many AI letters hard to read: offer a plainer one
+  updateClearer();
   preview.set({ slant: 0, spacing: 1, bounce: 0, weightDelta: 0 });
   renderSaw(data.saw);
   $("audit").textContent = "The quality check runs when all versions are ready.";
@@ -133,7 +125,7 @@ function buildPen() {
         if (key === "weight" && preview.data) preview.set({ weightDelta: v - preview.data.built.weight });
       });
       input.addEventListener("change", () => {   // let go: build the real font (and new versions for "Your style")
-        if (key === "strength") restartVersions();
+        if (key === "strength") { restartVersions(); updateClearer(); }
         scheduleRebuild();
       });
       shown();
@@ -151,7 +143,32 @@ $("reset-design").onclick = () => {
     changed = true;
     if (input.dataset.key === "strength") restartVersions();
   }
+  updateClearer();
   if (changed) scheduleRebuild(0);
+};
+
+// ---------- a clearer style, offered when full style left many AI letters hard to read ----------
+
+let clearer = null;   // {strength, hard, of} from the server (Studio.suggest_strength), or null
+
+function updateClearer() {
+  $("clearer").hidden = !clearer;
+  if (!clearer) return;
+  const applied = choice.strength <= clearer.strength;
+  $("clearer-text").textContent = applied
+    ? `"Your style" is at ${choice.strength}: the AI's letters read clearly. Slide it right for letters more like yours.`
+    : `At full style, ${clearer.hard} of the ${clearer.of} letters the AI writes for you came out hard to read. `
+      + `The quality check swaps in other versions where it can; a plainer style (${clearer.strength}) writes them `
+      + "clearly, a little less like you.";
+  $("clearer-apply").textContent = `Make the letters clearer (${clearer.strength})`;
+  $("clearer-apply").hidden = applied;
+}
+
+$("clearer-apply").onclick = () => {
+  const input = $("pen").querySelector('input[data-key="strength"]');
+  input.value = clearer.strength;
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(new Event("change"));   // new versions at this strength, the font rebuilt
 };
 $("sample").addEventListener("input", () => preview.set({ text: $("sample").value }));
 $("size").addEventListener("input", () => preview.set({ size: Number($("size").value) }));
@@ -389,7 +406,7 @@ $("tab-specimen").onclick = () => showTab("specimen");
 function buildWaterfall() {
   $("spec-waterfall").replaceChildren(...WATERFALL.map((px) => {
     const line = document.createElement("div");
-    line.className = "waterfall-line";
+    line.className = `waterfall-line${px > 30 ? " tall" : ""}`;   // big sizes take two ruled lines (descenders)
     line.innerHTML = `<small>${px}</small><span class="in-font" style="font-size:${px}px">The quick brown fox jumps over the lazy dog</span>`;
     return line;
   }));
