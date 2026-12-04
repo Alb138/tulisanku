@@ -27,7 +27,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 RESULTS = Path("outputs/results")
 FIGURE = Path("outputs/figures/final_comparison.png")
 COLOURS = {"Mean glyph": "#9a9a9a", "Nearest font": "#6f6f6f", "GAN": "#257de0",
-           "GAN + clean (app)": "#f47230", "Diffusion + clean (app versions)": "#00b894"}
+           "GAN + clean (app)": "#f47230", "Diffusion + clean (app versions)": "#00b894",
+           "App: GAN + quality check": "#f47230"}  # the app builds on GAN + clean: same hue, diamond marker
+MARKERS = {"App: GAN + quality check": "D"}
 TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 METRICS = ["legible", "legible_merged", "style_top1", "style_pct", "l1", "iou", "ssim"]
 MODELS = {  # file -> {name in the file: name in the report}
@@ -38,8 +40,13 @@ MODELS = {  # file -> {name in the file: name in the report}
     "diffusion_large_g5_clean.csv": {"Diffusion large 30k (g 5, 25 steps) + clean": "Diffusion + clean (app versions)"},
     "diffusion_large_g5_clean_drawn.csv": {"Diffusion large 30k (g 5, 25 steps) + clean": "Diffusion + clean (app versions)"},
 }
+# The app as a whole: GAN + clean, with the quality check swapping unreadable letters for one of the
+# diffusion versions (scripts/evaluate_studio.py --set drawn; same people and reference letters as trial 0)
+APP = "App: GAN + quality check"
+STUDIO = {"studio_drawn.csv": ("drawn (ours)", {"gan + audit": APP})}
 PAIRS = [("GAN + clean (app)", "Diffusion + clean (app versions)"), ("GAN", "Nearest font"),
-         ("GAN + clean (app)", "GAN"), ("Diffusion + clean (app versions)", "Nearest font")]
+         ("GAN + clean (app)", "GAN"), ("Diffusion + clean (app versions)", "Nearest font"),
+         (APP, "GAN + clean (app)"), (APP, "Nearest font")]
 
 
 def load() -> pd.DataFrame:
@@ -52,6 +59,14 @@ def load() -> pd.DataFrame:
         df = pd.read_csv(path)
         df = df[(df.k == 5) & (df.trial == 0) & df.model.isin(names)]
         frames.append(df.assign(model=df.model.map(names)))
+    for file, (test_set, names) in STUDIO.items():
+        path = RESULTS / file
+        if not path.exists():
+            print(f"(not yet available: {file})")
+            continue
+        df = pd.read_csv(path)
+        df = df[df.variant.isin(names)]
+        frames.append(df.assign(model=df.variant.map(names), test_set=test_set, k=5, trial=0))
     return pd.concat(frames, ignore_index=True)
 
 
@@ -70,7 +85,7 @@ def figure(table: pd.DataFrame, order: list):
                 if model in g.index:
                     v, ci = g.loc[model, metric], g.loc[model, f"{metric}_ci"]
                     ax.plot([v - ci, v + ci], [y, y], color=COLOURS[model], lw=2, solid_capstyle="round", zorder=2)
-                    ax.plot(v, y, "o", ms=8, color=COLOURS[model], mec="white", mew=2, zorder=3)
+                    ax.plot(v, y, MARKERS.get(model, "o"), ms=8, color=COLOURS[model], mec="white", mew=2, zorder=3)
             if chance is not None:
                 ax.axvline(chance, color=MUTED, lw=1, ls=(0, (3, 3)), zorder=1)
                 ax.text(chance, -0.75, " chance", color=MUTED, fontsize=8, va="bottom")
@@ -99,7 +114,7 @@ def figure(table: pd.DataFrame, order: list):
 
 def main():
     df = load()
-    order = [m for names in MODELS.values() for m in names.values()]
+    order = [m for names in MODELS.values() for m in names.values()] + [APP]
     order = list(dict.fromkeys(m for m in order if m in set(df.model)))
     rows = []
     for (test_set, model), g in df.groupby(["test_set", "model"]):
