@@ -115,9 +115,16 @@ function renderLetters(arriving = false) {
   const used = scanned.filter((s) => s.use && valid(s.char));
   const capital = used.some((s) => /[A-Z]/.test(s.char));
   $("make").disabled = used.length < config.min_letters;
+  // say which letters the AI has to write without having seen them: the lowercase matter most
+  const have = new Set(used.map((s) => s.char));
+  const unseen = [..."abcdefghijklmnopqrstuvwxyz"].filter((c) => !have.has(c));
+  const others = [...config.chars].filter((c) => !have.has(c)).length;
   $("review-hint").textContent = !used.length ? "Tick at least one letter to make your font."
-    : `${used.length} letter${used.length === 1 ? "" : "s"} will be used.`
-      + (used.length < config.good_letters ? " More letters make the font closer to your handwriting." : "")
+    : `${used.length} letter${used.length === 1 ? "" : "s"} will be used; the AI writes the other ${others} in your style.`
+      + (unseen.length >= 6
+        ? ` It has not seen how you write ${unseen.join(" ")}. For more of the font to be really yours, write a`
+          + " sentence with every letter, such as “Sphinx of black quartz, judge my vow”."
+        : used.length < config.good_letters ? " More letters make the font closer to your handwriting." : "")
       + (capital ? "" : " Without a capital letter, the size of the letters is estimated.");
 }
 

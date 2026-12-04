@@ -20,7 +20,8 @@ read_sheet(photo): the printable sheet (templates/tulisanku_sheet.pdf)
      empty boxes. The box tells us the character: nothing to guess.
 
 read_freeform(photo, reader, text): letters written anywhere, printed (not joined-up)
-  1. ink blobs (connected components); drop specks
+  1. ink blobs (connected components) of pen_ink: the cut-off adapted to the photo (a soft photo's
+     faint strokes) and ruled lines taken out; drop specks, keep the small dots of i and j
   2. join the blobs of one letter: blobs that overlap horizontally and are close vertically
      (the dot of an i or j, a T's bar drawn apart, a k drawn in two strokes)
   3. sort the letters into lines (vertical overlap) and each line left to right
@@ -76,6 +77,33 @@ def prepare(photo: Image.Image) -> np.ndarray:
 
 def to_ink(darkness: np.ndarray) -> np.ndarray:
     return (np.clip((darkness - INK_LOW) / (INK_HIGH - INK_LOW), 0, 1) * 255).astype(np.uint8)
+
+
+def pen_ink(darkness: np.ndarray) -> np.ndarray:
+    """Letters on any paper: darkness -> ink, adapted to the photo. A small or soft photo (one sent
+    through a chat app) blurs thin pen strokes into the paper, so they come out lighter than the
+    fixed cut-off and letters fall apart. Here:
+      1. the printed lines of lined paper: long horizontal structures (a grey opening 4% of the photo
+         wide); a pixel no darker than the line it is on is not ink, so a letter never joins a line
+      2. the cut-off between ink and paper: half as dark as the photo's strongest pen strokes, never
+         below the ruled lines (+0.06) and never above the usual cut-off (a clear photo reads as before)
+      3. the letters: brightened later, one by one, if they are faint (read_freeform)
+    Ink is 100 at the cut-off, as to_ink is at its fixed one."""
+    # (measured on a copy thickened 2 px up and down, so a line still counts when the photo is tilted
+    # a little and it drifts a pixel or two across the window)
+    thick = ndimage.maximum_filter(darkness, size=(5, 1))
+    lines = ndimage.grey_opening(thick, size=(1, max(31, round(0.04 * max(darkness.shape)))))
+    on_lines = lines[lines > 0.05]
+    rule = float(np.percentile(on_lines, 99)) if on_lines.size > 100 else 0.0
+    # (a line's darkness varies along it, and the opening finds its lightest stretch: the margin grows
+    # with the line's darkness; a pen stroke crossing a line is far darker than both)
+    pen = np.where(darkness > lines + np.maximum(0.05, 0.3 * lines), darkness, 0)
+    strokes = pen[pen > rule + 0.06]
+    strong = float(np.percentile(strokes, 99.5)) if strokes.size > 50 else 1.0
+    usual = INK_LOW + 100 / 255 * (INK_HIGH - INK_LOW)
+    cut = float(np.clip(max(rule + 0.06, 0.5 * strong), 0.28, usual))
+    low = cut - (usual - INK_LOW)
+    return (np.clip((pen - low) / (INK_HIGH - INK_LOW), 0, 1) * 255).astype(np.uint8)
 
 
 # ---------- the printable sheet ----------
@@ -172,12 +200,16 @@ def _merge(boxes: np.ndarray, areas: np.ndarray, height: float) -> list:
             (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = boxes[i], boxes[j]
             overlap = min(ax1, bx1) - max(ax0, bx0)
             gap = max(ay0, by0) - min(ay1, by1)  # < 0: they overlap vertically
-            if gap > 0.6 * height:
-                continue
             small, big = (i, j) if areas[i] < areas[j] else (j, i)
+            (sx0, sy0, sx1, sy1), (bx0_, by0_, bx1_, by1_) = boxes[small], boxes[big]
+            # a dot can sit up to a letter height above a thin stem (i, j); other marks 0.6
+            # (drawn as a dot or a short dash, as heavy as the stem itself)
+            dot = sy1 <= by0_ and max(sx1 - sx0, sy1 - sy0) < 0.5 * height and bx1_ - bx0_ < 0.7 * (by1_ - by0_)
+            if gap > (1.0 if dot else 0.6) * height:
+                continue
             sx = (boxes[small][0] + boxes[small][2]) / 2
             near = boxes[big][0] - 0.25 * height <= sx <= boxes[big][2] + 0.25 * height
-            if overlap >= 0.5 * min(ax1 - ax0, bx1 - bx0) or (near and areas[small] < 0.25 * areas[big] and gap > 0):
+            if overlap >= 0.5 * min(ax1 - ax0, bx1 - bx0) or (near and gap > 0 and (dot or areas[small] < 0.25 * areas[big])):
                 parent[find(i)] = find(j)
     groups = {}
     for i in range(len(boxes)):
@@ -227,7 +259,25 @@ def _lines(boxes: np.ndarray, slope: float) -> list:
     lines = {}
     for i in range(len(boxes)):
         lines.setdefault(find(i), []).append(i)
-    lines = sorted(lines.values(), key=lambda line: np.median(boxes[line, 3] - slope * cx[line]))
+    lines = list(lines.values())
+    # words far apart on one row ("Albert      Mario") chain into two pieces: join pieces side by
+    # side (no horizontal overlap) whose letters sit at the same height, following the slope
+    level = lambda line: float(np.median(cy[line] - slope * cx[line]))
+    joined = True
+    while joined:
+        joined = False
+        for a in range(len(lines)):
+            for b in range(a + 1, len(lines)):
+                la, lb = lines[a], lines[b]
+                apart = boxes[la, 2].max() < boxes[lb, 0].min() or boxes[lb, 2].max() < boxes[la, 0].min()
+                if apart and abs(level(la) - level(lb)) < 0.5 * h:
+                    lines[a] = la + lb
+                    del lines[b]
+                    joined = True
+                    break
+            if joined:
+                break
+    lines.sort(key=lambda line: np.median(boxes[line, 3] - slope * cx[line]))
     return [sorted(line, key=lambda i: cx[i]) for line in lines]
 
 
@@ -250,17 +300,22 @@ def _local_baselines(b: np.ndarray, h: float) -> np.ndarray:
 SAME_SHAPE = set("cosuvwxz")
 # Letters whose lowercase hangs below the line: how far it hangs decides the case.
 HANGING = {"y": "Y", "p": "P"}
+# Letters whose case cannot be seen from their shape alone: they do not vote on a word's case.
+CASE_BLIND = SAME_SHAPE | set(HANGING) | {"l", "i", "j", "k"}
 
 
 def in_context(letters: list, probs: np.ndarray) -> np.ndarray:
     """Use what a person reading the line would use, on top of the classifier's probabilities:
-      words      a word of letters holds no digits and a word of digits no letters (o vs 0,
-                 S vs 5, g vs 9); words are split where the gap is wider than half a letter
+      words      in a word of letters a digit is 7x less likely, and in a word of digits a letter
+                 (o vs 0, S vs 5, g vs 9 - but a clear 7 among letters stays a 7); words are split
+                 where the gap is wider than half a letter and than 1.8x the line's usual gap
+                 (widely spaced writing, "A l b e r t", is still one word)
       size       c o s u v w x z: in a line with small and tall letters (its 85th height
                  percentile > 1.25 x its 25th), below the middle of the two -> lowercase; in
                  a line of one height (all capitals, all small) the word decides, as for l / I
       hanging    y, p: hanging below the baseline -> lowercase, else capital
-      l / I      in a word of mostly capitals -> I, else l
+      l / I      in a word of mostly capitals -> I, else l; only letters whose case can be seen
+                 from their shape vote (the line's, if the word has none), and a tie is lowercase
     letters: Detected with .line, .box, .baseline_at (x -> y) and .cap set. Returns new probabilities."""
     probs = probs.copy()
     index = {c: i for i, c in enumerate(CHARSET)}
@@ -274,22 +329,32 @@ def in_context(letters: list, probs: np.ndarray) -> np.ndarray:
         q25, q85 = np.percentile(above, 25), np.percentile(above, 85)
         two_heights = q85 > 1.25 * q25
         middle = (q25 + q85) / 2
+        gaps = np.array([letters[b].box[0] - (letters[a].box[0] + letters[a].box[2]) for a, b in zip(line, line[1:])])
+        split = max(0.5 * h, 1.8 * float(np.median(gaps))) if len(gaps) >= 3 else 0.5 * h
         words, word = [], [line[0]]
-        for a, b in zip(line, line[1:]):
-            gap = letters[b].box[0] - (letters[a].box[0] + letters[a].box[2])
-            if gap > 0.5 * h:
+        for b, gap in zip(line[1:], gaps):
+            if gap > split:
                 words.append(word)
                 word = []
             word.append(b)
         words.append(word)
+
+        def capitals(ks):
+            votes = [CHARSET[int(np.argmax(probs[k]))] for k in ks]
+            votes = [c for c in votes if c.isalpha() and c.lower() not in CASE_BLIND]
+            return np.mean([c.isupper() for c in votes]) if votes else None
+
+        line_upper = capitals(line)
         for word in words:
             if len(word) >= 2:  # a lone character has no word around it to judge by
                 digit_share = probs[word, :10].sum(axis=1).mean()
                 if digit_share > 0.5:
-                    probs[word, 10:] = 0
+                    probs[np.ix_(word, range(10, len(CHARSET)))] /= 7
                 else:
-                    probs[word, :10] = 0
-            upper = np.mean([CHARSET[int(np.argmax(probs[k]))].isupper() for k in word])
+                    probs[np.ix_(word, range(10))] /= 7
+            upper = capitals(word)
+            upper = line_upper if upper is None else upper
+            upper = 0.0 if upper is None else upper
             for k in word:
                 d = letters[k]
                 x, y, w, hh = d.box
@@ -370,7 +435,7 @@ def read_photo(photo: Image.Image, reader=None, text: str = None) -> dict:
 def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     """-> (letters in reading order [Detected], prepared darkness map, labels_from_text)."""
     darkness = prepare(photo)
-    ink = to_ink(darkness)
+    ink = pen_ink(darkness)
     blobs, n = ndimage.label(ink > 100, structure=np.ones((3, 3)))
     if n == 0:
         raise ScanError("no writing found - use a dark pen and good light")
@@ -396,15 +461,16 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     dots = []
     for k in np.flatnonzero((areas >= 3) & (areas < floor)):
         x0, y0, x1, y1 = boxes[k]
-        if max(x1 - x0, y1 - y0) > 0.35 * height:
+        if max(x1 - x0, y1 - y0) > 0.5 * height:
             continue
         rows, cols = slice(int(y0), int(y1)), slice(int(x0), int(x1))
         if ink[rows, cols][blobs[rows, cols] == k + 1].mean() < 150:  # faint: a speck of paper texture
             continue
         cx, s = (x0 + x1) / 2, stems
         gap = boxes[s, 1] - y1
+        thin = (boxes[s, 2] - boxes[s, 0]) < 0.7 * (boxes[s, 3] - boxes[s, 1])
         if ((boxes[s, 0] - 0.25 * height <= cx) & (cx <= boxes[s, 2] + 0.25 * height)
-                & (gap > 0) & (gap < 0.6 * height)).any():
+                & (gap > 0) & (gap < np.where(thin, 1.0, 0.6) * height)).any():
             dots.append(k)
     keep = np.sort(np.concatenate([keep, np.array(dots, int)]))
 
@@ -429,6 +495,14 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     strength = {i: float(np.median(c[c > 100])) if (c > 100).any() else 0.0 for i, c in crops.items()}
     typical = float(np.median(list(strength.values())))
     order = [i for i in crops if strength[i] >= 0.6 * typical]
+    # the letters that are left are real: a faint one (a light pen, a soft photo) is brightened so its
+    # strokes are as dark as a normal pen's, for the classifier (trained on solid strokes) and the font
+    for i in order:
+        c = crops[i]
+        strokes = c[c > 50]
+        level = float(np.percentile(strokes, 90)) if strokes.size else 255.0
+        if level < 255:
+            crops[i] = np.clip(c.astype(np.float32) * 255 / max(level, 128), 0, 255).astype(np.uint8)
     if not order:
         raise ScanError("no writing found - use a dark pen and good light")
     if len(order) > MAX_LETTERS:

@@ -135,12 +135,15 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
    sentence; one letter works, five or more match you better). The app recognises the printable
    sheet (`/sheet.pdf`) by its corner squares; anything else is read as letters on paper and
    labelled by our character classifier, then checked the way a person reads a line: lines are
-   followed neighbour to neighbour (tilted or curved pages), a word holds either letters or digits
-   (o/0, S/5, g/9), and size and descenders decide the case (o/O, y/Y). Faint marks (writing
-   showing through the page) are left out.
+   followed neighbour to neighbour (tilted or curved pages), in a word of letters a digit is
+   unlikely (o/0, S/5, g/9), and size and descenders decide the case (o/O, y/Y). The ink cut-off
+   adapts to the photo (a soft photo sent through a chat app has light strokes), ruled lines are
+   taken out, faint marks (writing showing through the page) are left out, and i/j dots drawn as
+   small dashes are kept.
 2. **Check your letters**: the photo with what was found; fix labels, or type what you wrote and
    every label becomes exact (the text is matched to the marks found, so a missed letter or a
-   stray mark does not break it); untick wrong ones, and make the font.
+   stray mark does not break it); untick wrong ones, and make the font. The page says which
+   lowercase letters the AI has not seen and will write for you.
 3. **Studio**: your text written live on a notebook page. Slant, spacing and bounce move it
    instantly (the page draws from the font's own outlines with the same math as the font file);
    weight, smoothness and style strength apply when you let go. The AI's versions (diffusion

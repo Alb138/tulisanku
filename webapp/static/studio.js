@@ -40,11 +40,21 @@ export function setupStudio(cfg, newSketch) {
 export async function openStudio(data, family) {
   session = data.session;
   drawnFlags = data.drawn;
-  choice = { default: "gan", picks: {}, strength: 1, design: {} };
+  // the server starts plainer than full style when full style made too many AI letters unreadable
+  const start = data.strength ?? 1;
+  choice = { default: "gan", picks: {}, strength: start, design: {} };
   versions = {}; pending = config.versions.map((v) => v.name); failed = [];
   flagged = {}; edited = new Set(); pickerChar = null; auditDone = false;
   $("picker").hidden = true;
-  for (const input of $("pen").querySelectorAll("input")) { input.value = input.dataset.default; input.dispatchEvent(new Event("input")); }
+  for (const input of $("pen").querySelectorAll("input")) {
+    if (input.dataset.key === "strength") input.dataset.default = start;   // "Reset pen" comes back here
+    input.value = input.dataset.default;
+    input.dispatchEvent(new Event("input"));
+  }
+  $("strength-note").hidden = start >= 1;
+  $("strength-note").textContent = start >= 1 ? ""
+    : `"Your style" starts at ${start} instead of 1: at full style, too many of the letters the AI writes for you `
+      + "were hard to read. Slide it right for letters more like yours.";
   preview.set({ slant: 0, spacing: 1, bounce: 0, weightDelta: 0 });
   renderSaw(data.saw);
   $("audit").textContent = "The quality check runs when all versions are ready.";
