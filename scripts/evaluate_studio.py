@@ -75,6 +75,8 @@ def main():
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--strengths", type=float, nargs="+", default=[0.5, 0.75, 1.25])
     parser.add_argument("--size", action="store_true", help="only the size-estimate experiment")
+    parser.add_argument("--set", choices=["nist", "drawn"], default="nist",
+                        help="NIST validation writers, or every drawn session (on the laptop only)")
     args = parser.parse_args()
 
     if args.size:
@@ -86,10 +88,15 @@ def main():
               f"{summary.round(3).to_string()}")
         return
 
-    images, mask, _ = load_handwriting("nist", "val")
-    rows_idx = np.sort(np.random.default_rng(0).choice(len(images), args.writers, replace=False))
-    images, mask = np.asarray(images[rows_idx]), mask[rows_idx]
-    reader, gallery = Reader(), StyleGallery(StyleJudge(), images, mask)
+    if args.set == "drawn":  # every session; the style judge knows which sessions are the same person
+        images, mask, meta = load_handwriting("drawn")
+        images = np.asarray(images)
+        reader, gallery = Reader(), StyleGallery(StyleJudge(), images, mask, meta["writer"])
+    else:
+        images, mask, _ = load_handwriting("nist", "val")
+        rows_idx = np.sort(np.random.default_rng(0).choice(len(images), args.writers, replace=False))
+        images, mask = np.asarray(images[rows_idx]), mask[rows_idx]
+        reader, gallery = Reader(), StyleGallery(StyleJudge(), images, mask)
     gan = AdaptedGan(args.checkpoint, clean=True)
     diffusion = (DiffusionModel(args.diffusion, guidance=args.guidance, n_steps=args.ddim_steps)
                  if args.diffusion else None)
@@ -100,6 +107,8 @@ def main():
 
     rows = []
     for writer in range(len(images)):
+        if mask[writer].sum() <= args.k:  # too few drawn characters to leave any to generate
+            continue
         refs, targets = pick_references(np.flatnonzero(mask[writer]), args.k, 0, 0, writer)
         glyphs = images[writer]
         person = np.zeros_like(glyphs)
@@ -133,7 +142,7 @@ def main():
                          "l1": float(np.mean([np.abs(a - b).mean() for a, b in itertools.combinations(versions, 2)]))})
         print(f"writer {writer + 1}/{len(images)}", flush=True, end="\r")
 
-    out = Path("outputs/results/studio.csv")
+    out = Path("outputs/results/studio.csv" if args.set == "nist" else "outputs/results/studio_drawn.csv")
     out.parent.mkdir(parents=True, exist_ok=True)
     df = pd.DataFrame(rows)
     df.to_csv(out, index=False)
