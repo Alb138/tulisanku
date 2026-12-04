@@ -276,20 +276,27 @@ def scan():
             if found["letters"] else (thumbnail(found["darkness"]), [])
         letters, best = [], {}
         for i, (d, box) in enumerate(zip(found["letters"], boxes)):
-            letters.append({"id": i, "char": d.label, "png": ink_png(d.ink), "confidence": round(d.confidence, 3),
+            letters.append({"id": i, "char": d.label, "png": ink_png(d.ink),
+                            "confidence": 0.0 if d.extra else round(d.confidence, 3),
                             "top3": [[c, round(p, 3)] for c, p in d.top3], "use": False, "box": box})
+            if d.extra:  # matched nothing in the typed text: a smudge or a stray mark, left out
+                continue
             if d.label not in best or d.confidence > letters[best[d.label]]["confidence"]:
                 best[d.label] = i  # duplicates: the clearest one is used, the others offered
         for i in best.values():
             letters[i]["use"] = True
         typed = [c for c in text if c in CHAR_TO_INDEX]
+        extras = sum(d.extra for d in found["letters"])
         if found["from_text"]:
-            summary = f"Found {len(letters)} letters and labelled them from your text."
+            summary = f"Found {len(letters)} marks and labelled them from your text."
+            if extras:
+                summary += f" {extras} matched nothing you typed, so they are left out (highlighted)."
         elif typed:
-            summary = (f"Found {len(letters)} letters, but your text has {len(typed)}, so the AI labelled them. "
-                       "Check the highlighted ones.")
+            summary = (f"Found {len(letters)} letters, but they did not match your text well, so the AI "
+                       "labelled them. Check the highlighted ones.")
         else:
-            summary = f"Found {len(letters)} letters. The AI labelled them; check the highlighted ones."
+            summary = (f"Found {len(letters)} letters. The AI labelled them; check the highlighted ones, "
+                       "or type what you wrote below to make every label exact.")
     if not letters:
         abort(400, "No letters found. Use a dark pen, good light, and photograph the whole page.")
     return jsonify(letters=letters, overview=overview, summary=summary, mode=found["mode"])

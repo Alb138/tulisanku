@@ -46,13 +46,13 @@
         <img id="overview" alt="Your sketch, with the letters that were found"><div id="boxes"></div>
         <div id="scanning" class="scanning" aria-hidden="true"></div></div></div>
       <div id="letters" class="letters" aria-label="Letters found in your photo"></div>
-      <details class="typed">
-        <summary>Labels wrong? Type what you wrote</summary>
+      <div class="typed">
+        <label for="typed" class="typed-label">What did you write? Typing it makes every label exact.</label>
         <div class="typed-row">
-          <input id="typed" placeholder="e.g. Halo semuanya" autocomplete="off" aria-label="What you wrote">
+          <input id="typed" placeholder="e.g. Halo semuanya" autocomplete="off">
           <button id="reread">Read again</button>
         </div>
-      </details>
+      </div>
       <p id="review-hint" class="hint"></p>
       <div class="actions">
         <label class="field">Font name <input id="name" maxlength="30" placeholder="My Handwriting" autocomplete="off"></label>

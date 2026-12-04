@@ -59,6 +59,7 @@ class Detected:
     top3: list = field(default_factory=list)   # [(char, probability)]
     confidence: float = 1.0
     line: int = 0
+    extra: bool = False              # with typed text: a mark that matched no typed character
 
 
 def prepare(photo: Image.Image) -> np.ndarray:
@@ -184,20 +185,154 @@ def _merge(boxes: np.ndarray, areas: np.ndarray, height: float) -> list:
     return list(groups.values())
 
 
-def _lines(boxes: np.ndarray) -> list:
-    """Letter indices per line (top to bottom), each line left to right."""
-    lines = []
-    for i in np.argsort(boxes[:, 1]):
-        y0, y1 = boxes[i, 1], boxes[i, 3]
-        for line in lines:
-            ly0, ly1 = np.median(boxes[line, 1]), np.median(boxes[line, 3])
-            if min(y1, ly1) - max(y0, ly0) >= 0.5 * min(y1 - y0, ly1 - ly0):
-                line.append(i)
-                break
+def _skew(boxes: np.ndarray) -> float:
+    """How much the writing slopes in the photo (dy per dx): the slope along which the letters'
+    bottoms line up best (the sharpest histogram of bottoms with the slope taken out)."""
+    cx, bottom = (boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3]
+    h = float(np.median(boxes[:, 3] - boxes[:, 1]))
+    best_score, best_slope = -1.0, 0.0
+    for slope in np.tan(np.radians(np.arange(-20, 20.01, 0.5))):
+        y = bottom - slope * cx
+        counts = np.bincount(((y - y.min()) / (0.35 * h)).astype(int))
+        score = float((counts.astype(np.float64) ** 2).sum())
+        if score > best_score:
+            best_score, best_slope = score, float(slope)
+    return best_slope
+
+
+def _lines(boxes: np.ndarray, slope: float) -> list:
+    """Letter indices per line (top to bottom), each line left to right, by chaining neighbours:
+    every letter links to the nearest letter on its right (within 4 letter heights) whose middle
+    is within half a letter height of its own; linked letters form a line. Neighbours are close,
+    so a tilted, curved or perspective-distorted page keeps its lines together, and lines about
+    two letter heights apart never link. (One slope for the whole photo cut a sloping line in two.)"""
+    cx = (boxes[:, 0] + boxes[:, 2]) / 2
+    cy = (boxes[:, 1] + boxes[:, 3]) / 2
+    hs = boxes[:, 3] - boxes[:, 1]
+    h = float(np.median(hs))
+    parent = list(range(len(boxes)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(boxes)):
+        dx = cx - cx[i]
+        close = (dx > 0) & (dx < 4 * h) & (np.abs(cy - (cy[i] + slope * dx)) < 0.6 * np.maximum(hs, hs[i]))
+        if close.any():
+            j = int(np.flatnonzero(close)[np.argmin(dx[close])])
+            parent[find(i)] = find(j)
+    lines = {}
+    for i in range(len(boxes)):
+        lines.setdefault(find(i), []).append(i)
+    lines = sorted(lines.values(), key=lambda line: np.median(boxes[line, 3] - slope * cx[line]))
+    return [sorted(line, key=lambda i: cx[i]) for line in lines]
+
+
+def _local_baselines(b: np.ndarray, h: float) -> np.ndarray:
+    """Where the writing's baseline is under each letter of a line: from the bottoms of the
+    letters near it (within 4 letter heights), the ones hanging below (g, j, p, q, y) left out.
+    Local, because a photographed line is often curved (a page bending towards the binding):
+    one straight baseline put the letters at both ends of a line far off it."""
+    cx, bottom = (b[:, 0] + b[:, 2]) / 2, b[:, 3]
+    bases = np.empty(len(b))
+    for k in range(len(b)):
+        near = bottom[np.abs(cx - cx[k]) < 4 * h]
+        guess = np.percentile(near, 40)              # hanging letters have the largest bottoms
+        on_line = near[np.abs(near - guess) < 0.25 * h]
+        bases[k] = float(np.median(on_line)) if len(on_line) else guess
+    return bases
+
+
+# Letters whose capital has the same shape, only bigger: size decides the case.
+SAME_SHAPE = set("cosuvwxz")
+# Letters whose lowercase hangs below the line: how far it hangs decides the case.
+HANGING = {"y": "Y", "p": "P"}
+
+
+def in_context(letters: list, probs: np.ndarray) -> np.ndarray:
+    """Use what a person reading the line would use, on top of the classifier's probabilities:
+      words      a word of letters holds no digits and a word of digits no letters (o vs 0,
+                 S vs 5, g vs 9); words are split where the gap is wider than half a letter
+      size       c o s u v w x z: in a line with small and tall letters (its 85th height
+                 percentile > 1.25 x its 25th), below the middle of the two -> lowercase; in
+                 a line of one height (all capitals, all small) the word decides, as for l / I
+      hanging    y, p: hanging below the baseline -> lowercase, else capital
+      l / I      in a word of mostly capitals -> I, else l
+    letters: Detected with .line, .box, .baseline_at (x -> y) and .cap set. Returns new probabilities."""
+    probs = probs.copy()
+    index = {c: i for i, c in enumerate(CHARSET)}
+    by_line = {}
+    for k, d in enumerate(letters):
+        by_line.setdefault(d.line, []).append(k)
+    for line in by_line.values():
+        h = float(np.median([letters[k].box[3] for k in line]))
+        above = np.array([letters[k].baseline_at(letters[k].box[0] + letters[k].box[2] / 2) - letters[k].box[1]
+                          for k in line])
+        q25, q85 = np.percentile(above, 25), np.percentile(above, 85)
+        two_heights = q85 > 1.25 * q25
+        middle = (q25 + q85) / 2
+        words, word = [], [line[0]]
+        for a, b in zip(line, line[1:]):
+            gap = letters[b].box[0] - (letters[a].box[0] + letters[a].box[2])
+            if gap > 0.5 * h:
+                words.append(word)
+                word = []
+            word.append(b)
+        words.append(word)
+        for word in words:
+            if len(word) >= 2:  # a lone character has no word around it to judge by
+                digit_share = probs[word, :10].sum(axis=1).mean()
+                if digit_share > 0.5:
+                    probs[word, 10:] = 0
+                else:
+                    probs[word, :10] = 0
+            upper = np.mean([CHARSET[int(np.argmax(probs[k]))].isupper() for k in word])
+            for k in word:
+                d = letters[k]
+                x, y, w, hh = d.box
+                base = d.baseline_at(x + w / 2)
+                for low, cap in [(c, c.upper()) for c in SAME_SHAPE] + list(HANGING.items()) + [("l", "I")]:
+                    lo, up = index[low], index[cap]
+                    total = probs[k, lo] + probs[k, up]
+                    if total < 0.3:  # not one of these two
+                        continue
+                    if low in SAME_SHAPE:
+                        lower = (base - y) < middle if two_heights else upper < 0.5
+                    elif low in HANGING:
+                        lower = (y + hh - base) > 0.2 * d.cap
+                    else:
+                        lower = upper < 0.5
+                    probs[k, lo], probs[k, up] = (total, 0.0) if lower else (0.0, total)
+    return probs / probs.sum(axis=1, keepdims=True).clip(1e-9)
+
+
+def align_text(probs: np.ndarray, typed: str, skip_letter: float = 4.0, skip_typed: float = 6.0) -> list:
+    """Match the typed characters to the letters found, in reading order (like aligning two DNA
+    sequences): pairing a letter with a typed character costs -log P(that character), skipping a
+    letter (a smudge, a mark that is not a letter) costs skip_letter, skipping a typed character
+    (a letter the reader missed) costs skip_typed. -> [(letter index, typed index)] pairs."""
+    n, m = len(probs), len(typed)
+    cost = -np.log(np.clip(probs[:, [CHARSET.index(c) for c in typed]], 1e-6, 1.0))
+    total = np.full((n + 1, m + 1), np.inf)
+    total[0, :] = np.arange(m + 1) * skip_typed
+    total[:, 0] = np.arange(n + 1) * skip_letter
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            total[i, j] = min(total[i - 1, j - 1] + cost[i - 1, j - 1],
+                              total[i - 1, j] + skip_letter, total[i, j - 1] + skip_typed)
+    pairs, i, j = [], n, m
+    while i and j:
+        if np.isclose(total[i, j], total[i - 1, j - 1] + cost[i - 1, j - 1]):
+            pairs.append((i - 1, j - 1))
+            i, j = i - 1, j - 1
+        elif np.isclose(total[i, j], total[i - 1, j] + skip_letter):
+            i -= 1
         else:
-            lines.append([i])
-    lines.sort(key=lambda line: np.median(boxes[line, 3]))
-    return [sorted(line, key=lambda i: boxes[i, 0]) for line in lines]
+            j -= 1
+    return pairs[::-1]
 
 
 def normalize(ink: np.ndarray, top: float, baseline: float, cap_height: float) -> np.ndarray:
@@ -250,10 +385,28 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     big = areas >= 30
     if not big.any():
         raise ScanError("no writing found - use a dark pen and good light")
-    keep = np.flatnonzero(areas >= max(8, 0.02 * np.median(areas[big])))
+    floor = max(8, 0.02 * np.median(areas[big]))
+    keep = np.flatnonzero(areas >= floor)
     if len(keep) > 4 * MAX_LETTERS:
         raise ScanError("too much on this photo - photograph only the letters, on plain paper")
     height = float(np.median(boxes[keep, 3] - boxes[keep, 1]))
+    # the dot of an i or j can be only a few pixels, below the speck floor: keep a small, dark mark
+    # that sits just above a kept stroke, where a dot would be (without this, i and j lost their dots)
+    stems = keep[(boxes[keep, 3] - boxes[keep, 1]) >= 0.3 * height]
+    dots = []
+    for k in np.flatnonzero((areas >= 3) & (areas < floor)):
+        x0, y0, x1, y1 = boxes[k]
+        if max(x1 - x0, y1 - y0) > 0.35 * height:
+            continue
+        rows, cols = slice(int(y0), int(y1)), slice(int(x0), int(x1))
+        if ink[rows, cols][blobs[rows, cols] == k + 1].mean() < 150:  # faint: a speck of paper texture
+            continue
+        cx, s = (x0 + x1) / 2, stems
+        gap = boxes[s, 1] - y1
+        if ((boxes[s, 0] - 0.25 * height <= cx) & (cx <= boxes[s, 2] + 0.25 * height)
+                & (gap > 0) & (gap < 0.6 * height)).any():
+            dots.append(k)
+    keep = np.sort(np.concatenate([keep, np.array(dots, int)]))
 
     letters, letter_boxes, letter_areas = [], [], []
     for group in _merge(boxes[keep], areas[keep], height):
@@ -266,41 +419,66 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     letter_boxes, letter_areas = np.array(letter_boxes), np.array(letter_areas)
     sizes = letter_boxes[:, 3] - letter_boxes[:, 1]
     real = (letter_areas >= 0.15 * np.median(letter_areas)) | (sizes >= 0.35 * np.median(sizes))  # not specks / commas
-    order = [i for i in np.flatnonzero(real)]
+    crops = {}
+    for i in np.flatnonzero(real):
+        x0, y0, x1, y1 = (int(v) for v in letter_boxes[i])
+        own = np.isin(blobs[y0:y1, x0:x1], letters[i] + 1)
+        crops[i] = np.where(ndimage.binary_dilation(own, iterations=2), ink[y0:y1, x0:x1], 0).astype(np.uint8)
+    # faint marks (writing showing through from the other side of the page, pencil smudges) are
+    # much lighter than the pen: drop letters whose ink is far lighter than the typical letter's
+    strength = {i: float(np.median(c[c > 100])) if (c > 100).any() else 0.0 for i, c in crops.items()}
+    typical = float(np.median(list(strength.values())))
+    order = [i for i in crops if strength[i] >= 0.6 * typical]
+    if not order:
+        raise ScanError("no writing found - use a dark pen and good light")
     if len(order) > MAX_LETTERS:
         raise ScanError(f"found more than {MAX_LETTERS} letters - photograph fewer at a time")
-    lines = _lines(letter_boxes[order])
+    slope = _skew(letter_boxes[order])
 
-    detected = []
-    caps = []
-    for line_no, line in enumerate(lines):
+    detected, caps = [], []
+    for line_no, line in enumerate(_lines(letter_boxes[order], slope)):
         idx = [order[i] for i in line]
         b = letter_boxes[idx]
-        tall = (b[:, 3] - b[:, 1]) >= 0.5 * np.median(b[:, 3] - b[:, 1])
-        baseline = float(np.median(b[tall, 3]))
-        heights = baseline - b[:, 1]
-        cap = float(np.percentile(heights, 85)) if len(idx) >= 4 else None
-        caps.append(cap)
-        for i in idx:
+        bases = _local_baselines(b, height)
+        caps.append(float(np.percentile(bases - b[:, 1], 85)) if len(idx) >= 4 else None)
+        for i, base in zip(idx, bases):
             x0, y0, x1, y1 = (int(v) for v in letter_boxes[i])
-            own = np.isin(blobs[y0:y1, x0:x1], letters[i] + 1)
-            crop = np.where(ndimage.binary_dilation(own, iterations=2), ink[y0:y1, x0:x1], 0).astype(np.uint8)
-            detected.append((Detected(crop, (x0, y0, x1 - x0, y1 - y0), line=line_no), baseline))
+            d = Detected(crops[i], (x0, y0, x1 - x0, y1 - y0), line=line_no)
+            d.baseline_at = lambda x, base=base: base  # the local baseline under this letter
+            detected.append(d)
     known = [c for c in caps if c]
     fallback = float(np.median(known)) if known else height
-    for d, baseline in detected:
+    for d in detected:
         d.cap = caps[d.line] or fallback
-    letters_out = [d for d, _ in detected]
 
     typed = [c for c in (text or "") if c in CHARSET]
-    from_text = bool(typed) and len(typed) == len(letters_out)
-    if from_text:
-        for d, c in zip(letters_out, typed):
+    from_text = False
+    if reader is not None and detected:
+        normalized = np.stack([normalize(d.ink, d.box[1], d.baseline_at(d.box[0] + d.box[2] / 2), d.cap)
+                               for d in detected])
+        raw = reader.probs(normalized)
+        probs = in_context(detected, raw)
+        offered = 0.9 * probs + 0.1 * raw  # the guesses shown keep the other case / the digit as options
+        for d, p, q in zip(detected, probs, offered):
+            best = int(np.argmax(p))
+            others = [i for i in np.argsort(q)[::-1] if i != best][:2]
+            d.top3 = [(CHARSET[i], float(q[i])) for i in [best, *others]]
+            d.label, d.confidence = CHARSET[best], float(p[best])
+        if typed:  # the person typed what they wrote: those labels win wherever the text fits
+            # (matched on mostly the context-checked probabilities, with a little of the plain
+            # classifier's, so a wrong case or letter/digit call cannot make a typed letter unmatchable)
+            pairs = align_text(offered, "".join(typed))
+            if len(pairs) >= 0.8 * len(typed):
+                from_text = True
+                matched = set()
+                for k, j in pairs:
+                    d = detected[k]
+                    d.label, d.top3, d.confidence = typed[j], [(typed[j], 1.0)], 1.0
+                    matched.add(k)
+                for k, d in enumerate(detected):
+                    d.extra = k not in matched  # a mark that matches nothing typed
+    elif typed and len(typed) == len(detected):
+        from_text = True
+        for d, c in zip(detected, typed):
             d.label, d.top3, d.confidence = c, [(c, 1.0)], 1.0
-    elif reader is not None and letters_out:
-        normalized = np.stack([normalize(d.ink, d.box[1], base, d.cap) for d, base in detected])
-        index, prob = reader.top_k(normalized, 3)
-        for d, ix, p in zip(letters_out, index, prob):
-            d.top3 = [(CHARSET[i], float(q)) for i, q in zip(ix, p)]
-            d.label, d.confidence = d.top3[0][0], float(p[0])
-    return letters_out, darkness, from_text
+    return detected, darkness, from_text

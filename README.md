@@ -39,7 +39,7 @@ tulisanku/              Python package (reusable code)
   studio.py             the app's AI options: versions, style strength, i/j dot repair, audit-and-fix
   traits.py             "what the AI saw": slant, pen width, x-height, width vs. NIST writers; nearest font
   handwriting_stats.json typical character heights + trait percentiles of NIST writers (scripts/handwriting_stats.py)
-  scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier labels)
+  scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier + word context)
   font.py               glyph images -> traced, smoothed outlines -> TrueType / WOFF2 font, with design settings
   models/
     classifier.py       character classifier (legibility metric)
@@ -134,9 +134,13 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
 1. **Photo**: take or choose a photo of a rough sketch on paper (a few letters, a word or a
    sentence; one letter works, five or more match you better). The app recognises the printable
    sheet (`/sheet.pdf`) by its corner squares; anything else is read as letters on paper and
-   labelled by our character classifier.
-2. **Check your letters**: the photo with what was found; fix labels (or type what you wrote),
-   untick wrong ones, and make the font.
+   labelled by our character classifier, then checked the way a person reads a line: lines are
+   followed neighbour to neighbour (tilted or curved pages), a word holds either letters or digits
+   (o/0, S/5, g/9), and size and descenders decide the case (o/O, y/Y). Faint marks (writing
+   showing through the page) are left out.
+2. **Check your letters**: the photo with what was found; fix labels, or type what you wrote and
+   every label becomes exact (the text is matched to the marks found, so a missed letter or a
+   stray mark does not break it); untick wrong ones, and make the font.
 3. **Studio**: your text written live on a notebook page. Slant, spacing and bounce move it
    instantly (the page draws from the font's own outlines with the same math as the font file);
    weight, smoothness and style strength apply when you let go. The AI's versions (diffusion

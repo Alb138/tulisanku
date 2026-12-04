@@ -110,8 +110,8 @@ button.link { border: 0; background: none; padding: 4px 2px; text-decoration: un
 .guesses button.on { background: var(--ink); color: var(--paper); }
 .use { font-size: 14px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
 .typed { margin: 0 0 var(--rule-gap); }
-.typed summary { cursor: pointer; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
-.typed-row { display: flex; gap: 8px; margin-top: 8px; max-width: 520px; }
+.typed-label { display: block; font-weight: 700; }
+.typed-row { display: flex; gap: 8px; margin-top: 6px; max-width: 620px; }
 .typed-row input, .field input, .family {
   flex: 1; min-width: 0; font: 16px/1.3 var(--ui); padding: 10px 12px; border: 2px solid var(--rule);
   border-radius: 8px; background: var(--paper); color: var(--graphite);
