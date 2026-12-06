@@ -17,6 +17,26 @@ import pandas as pd
 PROCESSED = Path(__file__).resolve().parents[1] / "data" / "processed"
 CACHE = PROCESSED / "cache"
 
+# Neat handwriting fonts: Google Fonts' HANDWRITING category, picked by eye from a sample sheet
+# (A g k R y 7 e h n s W M per font). Kept: careful PRINTED handwriting with a normal pen.
+# Left out: joined or calligraphic script (Pacifico, Dancing Script, Great Vibes...), thick
+# marker and display styles (Permanent Marker, Rancho, Gochi Hand...), and messy or quirky
+# hands (Rock Salt, Reenie Beanie, Zeyada...). Fine-tuning on these teaches the models what neat
+# handwriting looks like (scripts/train_gan.py and train_diffusion.py --neat). The font
+# split decides which are trained on; the val/test ones stay unseen, for checking.
+NEAT_FONTS = [
+    # split "train" (fine-tuning)
+    "Annie Use Your Telescope", "Architects Daughter", "Bad Script", "Caveat", "Coming Soon", "Comic Neue",
+    "Delius", "Edu AU VIC WA NT Hand", "Edu NSW ACT Foundation", "Edu QLD Beginner", "Edu SA Beginner",
+    "Edu VIC WA NT Beginner", "Give You Glory", "Grape Nuts", "Handlee", "Indie Flower", "Julee", "Kalam",
+    "Loved by the King", "Mali", "Merienda", "Mynerve", "Neucha", "Nothing You Could Do", "Over the Rainbow",
+    "Patrick Hand", "Playpen Sans", "Shadows Into Light Two", "Short Stack", "Square Peg", "The Girl Next Door",
+    "Yomogi",
+    # split "val" / "test" (never trained on)
+    "Just Another Hand", "Kavivanar", "Shadows Into Light", "Chilanka", "Edu TAS Beginner", "Gloria Hallelujah",
+    "Schoolbell", "Waiting for the Sunrise",
+]
+
 
 def _array(name: str, key: str) -> np.ndarray:
     """Memory-mapped array `key` from <name>.npz, extracted once without loading it into RAM."""

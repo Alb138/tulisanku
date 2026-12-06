@@ -13,6 +13,15 @@ One training step (two players, taking turns):
 GAN losses do not decrease steadily - the two players push against each other - so
 progress is judged from the sample images and the periodic validation scores.
 
+Fine-tuning on neat handwriting (the app's model, made neater):
+  --init checkpoints/gan_style/ema_015000.pt --init-critic checkpoints/gan_style/last.pt
+  --style-critic --freeze-style --neat 0.4 --lr-g 5e-5 --lr-d 5e-5 --steps 8000 --out checkpoints/gan_neat
+--neat S: a share S of the examples comes from the neat handwriting fonts (tulisanku.data.NEAT_FONTS,
+training split), the rest from all fonts and NIST as before, so the model learns neater strokes
+without forgetting the rest. --freeze-style keeps the part that READS the references fixed: the
+diffusion model borrows it (train_diffusion.py --style-from) and the app's style statistics
+(scripts/style_stats.py) were measured with it, so both stay valid; only the drawing part learns.
+
 The evaluation networks (character classifier, style encoder) are NOT used for training:
 a model trained to please its judges would get inflated scores.
 
@@ -33,15 +42,19 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tulisanku.charset import CHAR_TO_INDEX  # noqa: E402
-from tulisanku.data import load_fonts, load_handwriting  # noqa: E402
+from tulisanku.data import NEAT_FONTS, load_fonts, load_handwriting  # noqa: E402
 from tulisanku.evaluation import evaluate  # noqa: E402
 from tulisanku.fewshot_data import FewShotBatches  # noqa: E402
 from tulisanku.gan_model import GanModel  # noqa: E402
 from tulisanku.legibility import Reader  # noqa: E402
 from tulisanku.models.gan import Discriminator, Generator  # noqa: E402
+from tulisanku.precision import amp_dtype  # noqa: E402
 from tulisanku.style import StyleGallery, StyleJudge  # noqa: E402
 
 DEVICE = "cuda"
+# bfloat16 on Ampere-or-newer GPUs (the laptop). Older ones (Kaggle's T4) train in full 32-bit: float16
+# would need a gradient scaler, and this generator is small enough to train without 16-bit numbers.
+BF16 = amp_dtype(DEVICE) == torch.bfloat16
 CONTENT_FONT = "Inter"
 SAMPLE_REFS = "AgkR7"  # the same 5 letters for every sample sheet, as if typed into the app
 
@@ -99,21 +112,40 @@ def main():
     parser.add_argument("--eval-every", type=int, default=5000)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/gan"))
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--init", type=Path, default=None, help="start the generator from this checkpoint's EMA weights")
+    parser.add_argument("--init-critic", type=Path, default=None, help="start the critic from this last.pt")
+    parser.add_argument("--freeze-style", action="store_true", help="keep the style encoder (style_body) fixed")
+    parser.add_argument("--neat", type=float, default=0.0, help="share of examples from the neat handwriting fonts")
     args = parser.parse_args()
     torch.manual_seed(0)
     torch.backends.cudnn.benchmark = True
 
     fonts, font_mask, font_meta = load_fonts("train")
     nist, nist_mask, _ = load_handwriting("nist", "train")
-    data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size, max_refs=args.max_refs)
+    if args.neat:
+        neat = font_meta.index[font_meta.family.isin(NEAT_FONTS)].to_numpy()
+        print(f"neat handwriting fonts: {len(neat)} ({args.neat:.0%} of the examples)")
+        data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size,
+                              max_refs=args.max_refs, views=[(0, neat)],
+                              weights=[(1 - args.neat) / 2, (1 - args.neat) / 2, args.neat])
+    else:
+        data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size, max_refs=args.max_refs)
     content_bank = np.asarray(fonts[int(font_meta.index[font_meta.family == CONTENT_FONT][0])], np.float32) / 255
     bank = torch.from_numpy(content_bank).to(DEVICE)
 
     config = {"width": 64, "style_dim": 256}
     G = Generator(**config).to(DEVICE)
     D = Discriminator(n_styles=data.n_writers if args.style_critic else 0).to(DEVICE)
+    if args.init:
+        G.load_state_dict(torch.load(args.init, map_location=DEVICE)["generator_ema"])
+        print(f"generator from {args.init}")
+    if args.init_critic:
+        D.load_state_dict(torch.load(args.init_critic, map_location=DEVICE)["discriminator"])
+        print(f"critic from {args.init_critic}")
+    if args.freeze_style:
+        G.style_body.requires_grad_(False)
     G_ema = copy.deepcopy(G).eval().requires_grad_(False)
-    opt_g = torch.optim.Adam(G.parameters(), lr=args.lr_g, betas=(0.0, 0.99))
+    opt_g = torch.optim.Adam([p for p in G.parameters() if p.requires_grad], lr=args.lr_g, betas=(0.0, 0.99))
     opt_d = torch.optim.Adam(D.parameters(), lr=args.lr_d, betas=(0.0, 0.99))
     print(f"generator {sum(p.numel() for p in G.parameters()):,} parameters, "
           f"discriminator {sum(p.numel() for p in D.parameters()):,}")
@@ -148,7 +180,7 @@ def main():
         content = bank[char].unsqueeze(1)
 
         # 1. Critic step (the critic runs in full 32-bit precision: small, and more stable)
-        with torch.no_grad(), torch.autocast(DEVICE, dtype=torch.bfloat16):
+        with torch.no_grad(), torch.autocast(DEVICE, dtype=torch.bfloat16, enabled=BF16):
             fake = G(content, refs, ref_mask)
         d_loss = critic_loss(D(target, char, writer), D(fake.float(), char, writer))
         opt_d.zero_grad(set_to_none=True)
@@ -156,7 +188,7 @@ def main():
         opt_d.step()
 
         # 2. Generator step
-        with torch.autocast(DEVICE, dtype=torch.bfloat16):
+        with torch.autocast(DEVICE, dtype=torch.bfloat16, enabled=BF16):
             fake = G(content, refs, ref_mask)
         fake = fake.float()
         scores = D(fake, char, writer)

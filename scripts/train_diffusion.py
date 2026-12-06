@@ -25,6 +25,12 @@ older ones (Kaggle's T4 / P100), see tulisanku/precision.py. --max-hours stops c
 a validation, an EMA checkpoint and last.pt) before a time limit such as a Kaggle session's.
 The full-size model, for a GPU with more memory (Kaggle):  --channels 64 128 192 256 --blocks 2
 
+Fine-tuning on neat handwriting (like train_gan.py --neat): --init <ema checkpoint> starts the U-Net
+from trained weights (pass the same --channels/--blocks and --style-from), --neat S draws a share S
+of the examples from the neat handwriting fonts (tulisanku.data.NEAT_FONTS, training split):
+  --init checkpoints/diffusion_large/ema_030000.pt --style-from checkpoints/gan_style/ema_015000.pt
+  --channels 64 128 192 256 --blocks 2 --neat 0.4 --lr 5e-5 --warmup 200 --steps 8000 --out checkpoints/diffusion_neat
+
 Outputs: <out>/last.pt (for --resume, every --sample-every steps), <out>/ema_<step>.pt,
 outputs/<run>/samples/step_<step>.png, outputs/results/<run>_history.json  (<run> = name of --out)
 """
@@ -41,7 +47,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from train_gan import CONTENT_FONT, sample_sheet, sample_writers  # noqa: E402
-from tulisanku.data import load_fonts, load_handwriting  # noqa: E402
+from tulisanku.data import NEAT_FONTS, load_fonts, load_handwriting  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
 from tulisanku.evaluation import evaluate  # noqa: E402
 from tulisanku.fewshot_data import FewShotBatches  # noqa: E402
@@ -73,6 +79,8 @@ def main():
     parser.add_argument("--val-writers", type=int, default=100)
     parser.add_argument("--out", type=Path, default=Path("checkpoints/diffusion"))
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--init", type=Path, default=None, help="start the U-Net from this checkpoint's EMA weights")
+    parser.add_argument("--neat", type=float, default=0.0, help="share of examples from the neat handwriting fonts")
     parser.add_argument("--max-hours", type=float, default=None, help="stop cleanly after this many hours")
     args = parser.parse_args()
     torch.manual_seed(0)
@@ -84,13 +92,23 @@ def main():
 
     fonts, font_mask, font_meta = load_fonts("train")
     nist, nist_mask, _ = load_handwriting("nist", "train")
-    data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size, max_refs=args.max_refs)
+    if args.neat:
+        neat = font_meta.index[font_meta.family.isin(NEAT_FONTS)].to_numpy()
+        print(f"neat handwriting fonts: {len(neat)} ({args.neat:.0%} of the examples)", flush=True)
+        data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size,
+                              max_refs=args.max_refs, views=[(0, neat)],
+                              weights=[(1 - args.neat) / 2, (1 - args.neat) / 2, args.neat])
+    else:
+        data = FewShotBatches([(fonts, font_mask), (nist, nist_mask)], batch_size=args.batch_size, max_refs=args.max_refs)
     content_bank = np.asarray(fonts[int(font_meta.index[font_meta.family == CONTENT_FONT][0])], np.float32) / 255
     bank = torch.from_numpy(content_bank).to(DEVICE) * 2 - 1  # ink -> -1..1, like the glyphs
 
     config = {"channels": tuple(args.channels), "blocks": args.blocks,
               "attention": tuple(i >= len(args.channels) - 2 for i in range(len(args.channels)))}  # attention at 16 and 8 px
     unet = UNet(**config).to(DEVICE)
+    if args.init:
+        unet.load_state_dict(torch.load(args.init, map_location=DEVICE)["unet_ema"])
+        print(f"U-Net from {args.init}", flush=True)
     if args.style_from:
         # The U-Net then only has to learn to USE the style, not also to read it from the references.
         gan = torch.load(args.style_from, map_location=DEVICE)["generator_ema"]
