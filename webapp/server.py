@@ -41,7 +41,7 @@ from tulisanku.adapt import AdaptedGan  # noqa: E402
 from tulisanku.charset import CHAR_TO_INDEX, CHARSET  # noqa: E402
 from tulisanku.data import load_fonts  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
-from tulisanku.font import Design, font_bytes, glyph_outlines, make_font, outline, outline_data, simplify  # noqa: E402
+from tulisanku.font import PUNCTUATION, Design, font_bytes, glyph_outlines, make_font, outline, outline_data, simplify  # noqa: E402
 from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
 from tulisanku.nist import UPPER, place_writer  # noqa: E402
 from tulisanku.scan import INSET_MM, ScanError, read_photo  # noqa: E402
@@ -49,8 +49,12 @@ from tulisanku.studio import STRENGTH_LIMITS, Studio, word_image  # noqa: E402
 from tulisanku.template import BOX, PAGE_H, PAGE_W, box_positions  # noqa: E402
 from tulisanku.traits import TYPICAL_HEIGHT, FontMatcher, describe  # noqa: E402
 
-CHECKPOINT = ROOT / "checkpoints" / "gan_style" / "ema_015000.pt"
-STYLE_STATS = CHECKPOINT.parent / "style_stats.pt"  # scripts/style_stats.py
+# The GAN fine-tuned on neat handwriting fonts (train_gan.py --neat 0.4, from gan_style/ema_015000 with its
+# style encoder kept fixed): on the 32 drawn sessions its letters read correctly 88.9% of the time instead
+# of 81.3%, with the same style score (scripts/evaluate_neatness.py).
+CHECKPOINT = ROOT / "checkpoints" / "gan_neat" / "ema_008000.pt"
+# scripts/style_stats.py; measured with gan_style's style encoder, which the fine-tune kept unchanged
+STYLE_STATS = ROOT / "checkpoints" / "gan_style" / "style_stats.pt"
 ADAPTATION = dict(clean=True)  # chosen by 2-fold cross-validation (scripts/evaluate_adaptation.py --stage cv)
 # Versions come from the diffusion model when this file exists: the full-size model trained on Kaggle
 # with --style-from (it reads style exactly like the GAN). Guidance 5 had the best legibility and
@@ -213,10 +217,12 @@ def strength_of(body) -> float:
         return 1.0
 
 
-def new_font(glyphs: np.ndarray, family: str, design: Design, edits: dict = None) -> dict:
-    """Build the font and its outline data (for the live preview), keep both for an hour."""
+def new_font(glyphs: np.ndarray, family: str, design: Design, session=None) -> dict:
+    """Build the font and its outline data (for the live preview), keep both for an hour.
+    session: the person's edits, own punctuation and own letters at full detail go in."""
     t0 = time.time()
-    outlines = glyph_outlines(glyphs, design=design, edits=edits)
+    outlines = glyph_outlines(glyphs, design=design, edits=session and session.edits, marks=session and session.marks,
+                              large=session and {c: v / 255 for c, v in session.large.items()})
     ttf = font_bytes(make_font(glyphs, family, design=design, outlines=outlines))
     font_id = secrets.token_hex(8)
     fonts[font_id] = {"ttf": ttf, "woff2": None, "outlines": outline_data(outlines, design),
@@ -238,7 +244,7 @@ def static_files(name):
 @app.get("/api/config")
 def config():
     s = studio()
-    return jsonify(chars=CHARSET, min_letters=MIN_LETTERS, good_letters=GOOD_LETTERS,
+    return jsonify(chars=CHARSET, punctuation=PUNCTUATION, min_letters=MIN_LETTERS, good_letters=GOOD_LETTERS,
                    versions=[version_info(v, i) for i, v in enumerate(s.versions)],
                    design={k: list(v) for k, v in Design.LIMITS.items()},
                    strength=list(STRENGTH_LIMITS) if s.has_strength else None)
@@ -278,7 +284,8 @@ def scan():
         for i, (d, box) in enumerate(zip(found["letters"], boxes)):
             letters.append({"id": i, "char": d.label, "png": ink_png(d.ink),
                             "confidence": 0.0 if d.extra else round(d.confidence, 3),
-                            "top3": [[c, round(p, 3)] for c, p in d.top3], "use": False, "box": box})
+                            "top3": [[c, round(p, 3)] for c, p in d.top3], "use": False, "box": box,
+                            "punct": d.kind == "punct", "placed": png_url(d.placed)})
             if d.extra:  # matched nothing in the typed text: a smudge or a stray mark, left out
                 continue
             if d.label not in best or d.confidence > letters[best[d.label]]["confidence"]:
@@ -287,6 +294,7 @@ def scan():
             letters[i]["use"] = True
         typed = [c for c in text if c in CHAR_TO_INDEX]
         extras = sum(d.extra for d in found["letters"])
+        n_punct = sum(d.kind == "punct" for d in found["letters"])
         if found["from_text"]:
             summary = f"Found {len(letters)} marks and labelled them from your text."
             if extras:
@@ -295,8 +303,10 @@ def scan():
             summary = (f"Found {len(letters)} letters, but they did not match your text well, so the AI "
                        "labelled them. Check the highlighted ones.")
         else:
-            summary = (f"Found {len(letters)} letters. The AI labelled them; check the highlighted ones, "
+            summary = (f"Found {len(letters) - n_punct} letters. The AI labelled them; check the highlighted ones, "
                        "or type what you wrote below to make every label exact.")
+        if n_punct:
+            summary += f" {n_punct} punctuation mark{'s' if n_punct > 1 else ''} too: your font uses them."
     if not letters:
         abort(400, "No letters found. Use a dark pen, good light, and photograph the whole page.")
     return jsonify(letters=letters, overview=overview, summary=summary, mode=found["mode"])
@@ -312,17 +322,25 @@ def generate():
     if len(letters) < MIN_LETTERS:
         abort(400, "Use at least one letter.")
     ink = {c: decode_letter(url) for c, url in letters.items()}
+    # the person's own punctuation, already placed on the line by the reader (64x64, dataset layout)
+    marks = {}
+    for c, url in (body.get("marks") or {}).items() if isinstance(body.get("marks"), dict) else []:
+        if c in PUNCTUATION:
+            mark = decode_letter(url)
+            if mark.shape == (64, 64) and mark.max() > 0:
+                marks[c] = mark.astype(np.float32) / 255
     # Without a capital letter, the size of the font is estimated from how tall the
     # characters usually are compared with capitals (NIST writers, tulisanku/traits.py).
-    placed = place_writer(ink, typical=TYPICAL_HEIGHT)
+    placed = place_writer(ink, typical=TYPICAL_HEIGHT, large=True)
     if placed is None or placed[1].sum() < MIN_LETTERS:
         abort(400, "The letters were empty. Retake the photo with a darker pen.")
-    images, drawn = placed
+    images, drawn, large = placed
     have_capital = any(c in UPPER for c, d in zip(CHARSET, drawn) if d)
 
     t0 = time.time()
     s = studio()
     session = s.start(images, drawn)
+    session.marks, session.large = marks, large
     glyphs = s.compose(session)
     s.prepare(session, 1.0)  # the other versions, in the background
     # full style first; if it leaves many of the AI's letters hard to read, offer a clearer style
@@ -336,7 +354,7 @@ def generate():
     forget_old()
     session_id = secrets.token_hex(8)
     sessions[session_id] = {"studio": session, "family": family, "created": time.time()}
-    font = new_font(glyphs, family, Design())
+    font = new_font(glyphs, family, Design(), session)
     saw = {"traits": describe(images, drawn, have_capital), "size_estimated": not have_capital}
     if matcher() is not None:
         name, font_glyphs = matcher().nearest(images, drawn)
@@ -363,10 +381,9 @@ def versions(session_id):
             continue
         if name in have:
             continue
-        alphabet = s.alphabet(session, name, strength)
-        composed = s.compose(session, default=name, strength=strength)
+        composed = s.compose(session, default=name, strength=strength)  # tidied, as in the font
         ready[name] = {**version_info(name, i), "preview": png_url(word_image(composed, PREVIEW_WORD)),
-                       "glyphs": {c: png_url(g) for c, g, d in zip(CHARSET, alphabet, session.drawn) if not d}}
+                       "glyphs": {c: png_url(g) for c, g, d in zip(CHARSET, composed, session.drawn) if not d}}
     return jsonify(versions=ready, pending=pending, failed=sorted(session.errors))
 
 
@@ -389,8 +406,7 @@ def session_font(session_id):
     default, picks, strength, design = choices(body)
     glyphs = studio().compose(entry["studio"], picks, default, strength)
     family = family_name(body.get("name", entry["family"]))
-    edits = entry["studio"].edits
-    return jsonify(font=new_font(glyphs, family, design, edits), edited=sorted(edits))
+    return jsonify(font=new_font(glyphs, family, design, entry["studio"]), edited=sorted(entry["studio"].edits))
 
 
 @app.get("/api/font/<font_id>/outlines")
@@ -417,7 +433,8 @@ def session_outline(session_id):
     else:
         default, picks, strength, design = choices(body)
         glyphs = studio().compose(session, picks, default, strength)
-        polys = simplify(outline(glyphs[CHAR_TO_INDEX[char]], design))  # fewer points to drag
+        image = session.large[char] / 255 if char in session.large else glyphs[CHAR_TO_INDEX[char]]
+        polys = simplify(outline(image, design))  # fewer points to drag
     return jsonify(char=char, edited=char in session.edits,
                    contours=[np.round(np.asarray(p), 1).tolist() for p in polys])
 

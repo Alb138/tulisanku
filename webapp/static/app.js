@@ -78,14 +78,17 @@ function useLetter(item, on) {       // one letter per character: using this one
   if (on) for (const other of scanned) if (other !== item && other.char === item.char) other.use = false;
 }
 
+const isLetter = (c) => c.length === 1 && config.chars.includes(c);
+const isMark = (c) => c.length === 1 && config.punctuation.includes(c);   // punctuation: used as you wrote it
+
 function renderLetters(arriving = false) {
-  const valid = (c) => config.chars.includes(c);
+  const valid = (c) => isLetter(c) || isMark(c);
   $("letters").replaceChildren(...scanned.map((item) => {
     const card = document.createElement("div");
     card.className = `letter${item.confidence < 0.6 ? " unsure" : ""}${item.use ? "" : " off"}${valid(item.char) ? "" : " invalid"}`;
     const img = Object.assign(document.createElement("img"), { src: item.png, alt: `letter ${item.id + 1}` });
     const input = Object.assign(document.createElement("input"), { className: "label", maxLength: 1, value: item.char });
-    input.setAttribute("aria-label", `Which character is letter ${item.id + 1}?`);
+    input.setAttribute("aria-label", `Which character is mark ${item.id + 1}?`);
     input.oninput = () => { item.char = input.value; if (valid(item.char)) useLetter(item, true); renderLetters(); };
     const guesses = document.createElement("div");
     guesses.className = "guesses";
@@ -112,7 +115,8 @@ function renderLetters(arriving = false) {
     b.dataset.label = item.char;
     return b;
   }));
-  const used = scanned.filter((s) => s.use && valid(s.char));
+  const used = scanned.filter((s) => s.use && isLetter(s.char));
+  const marks = scanned.filter((s) => s.use && isMark(s.char) && s.placed);
   const capital = used.some((s) => /[A-Z]/.test(s.char));
   $("make").disabled = used.length < config.min_letters;
   // say which letters the AI has to write without having seen them: the lowercase matter most
@@ -125,18 +129,22 @@ function renderLetters(arriving = false) {
         ? ` It has not seen how you write ${unseen.join(" ")}. For more of the font to be really yours, write a`
           + " sentence with every letter, such as “Sphinx of black quartz, judge my vow”."
         : used.length < config.good_letters ? " More letters make the font closer to your handwriting." : "")
+      + (marks.length ? ` Your ${marks.map((s) => s.char).join(" ")} ${marks.length === 1 ? "is" : "are"} used as you wrote ${marks.length === 1 ? "it" : "them"}.` : "")
       + (capital ? "" : " Without a capital letter, the size of the letters is estimated.");
 }
 
 // ---------- 3. making the font ----------
 
 $("make").onclick = async () => {
-  const letters = {};
-  for (const s of scanned) if (s.use && config.chars.includes(s.char)) letters[s.char] = s.png;
+  const letters = {}, marks = {};
+  for (const s of scanned) {
+    if (s.use && isLetter(s.char)) letters[s.char] = s.png;
+    else if (s.use && isMark(s.char) && s.placed) marks[s.char] = s.placed;   // placed on the line by the reader
+  }
   $("make").disabled = true;
   $("review-summary").textContent = "Writing your other letters…";
   try {
-    const data = await api("/api/generate", { name: $("name").value, glyphs: letters });
+    const data = await api("/api/generate", { name: $("name").value, glyphs: letters, marks });
     await openStudio(data, data.font.family);
   } catch (e) {
     fail(`Your font could not be made: ${e.message}`);

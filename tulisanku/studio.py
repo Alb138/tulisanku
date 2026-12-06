@@ -36,6 +36,13 @@ for the 14 drawn sessions it applies to, readable AI letters 0.852 -> 0.936 and 
 starts at full style and, when more than START_FAILS of the GAN's letters fail, offers the
 highest strength at which at most START_FAILS fail; the person decides.
 
+Tidy (tulisanku.neatness.tidy): every AI-written letter is evened out towards the person's own
+slant, letter sizes, place on the line and pen width (the median over the letters they wrote),
+within small limits. On the 32 drawn sessions (5 letters each, scripts/evaluate_neatness.py) it
+halved the spread of slant over the AI's letters and cut that of size by 30-60% and of the place
+on the line by 40%, with readability and style unchanged. compose() applies it, so the font, the
+previews and the quality check all see the tidied letters.
+
 Style strength s (the AI slider): code = mean + s * (code - mean), where mean is the average
 style code of NIST training writers (scripts/style_stats.py). s < 1 moves the AI letters
 towards average handwriting (plainer); s > 1 exaggerates what makes the person's handwriting
@@ -57,6 +64,7 @@ from .charset import CHARSET
 from .diffusion_model import DiffusionModel
 from .font import Design, font_bytes, make_font
 from .legibility import GROUP
+from .neatness import tidy
 from .nist import BASELINE_ROW, CAP_HEIGHT, SIZE
 
 RENDER_PX = round(1000 * CAP_HEIGHT / 700)  # font size at which a capital (700 units) is CAP_HEIGHT px tall
@@ -79,6 +87,8 @@ class Session:
     created: float = field(default_factory=time.time)
     cache: dict = field(default_factory=dict)  # (version, strength) -> [62, 64, 64] float16 AI alphabet
     edits: dict = field(default_factory=dict)  # char -> outline polygons (font units) from the glyph editor
+    marks: dict = field(default_factory=dict)  # punctuation char -> 64x64 image (ink 0..1) from the photo
+    large: dict = field(default_factory=dict)  # char -> the person's letter at 256 px (uint8), for the font
     job: int = 0                               # background version making: newest job number
     job_strength: float = None                 # ... and the style strength it is making versions for
     errors: dict = field(default_factory=dict)  # version -> why it could not be made
@@ -90,8 +100,9 @@ class Studio:
     composing alphabets and the quality check never wait for either once the versions exist."""
 
     def __init__(self, gan: AdaptedGan, diffusion: DiffusionModel = None, style_stats: Path = None,
-                 restore_dots: bool = True):
+                 restore_dots: bool = True, tidy: float = 1.0):
         self.gan = gan
+        self.tidy = tidy  # how far tidy() evens out the AI's letters (0 = off)
         self.gan_lock, self.diffusion_lock = threading.Lock(), threading.Lock()
         self.restore_dots = restore_dots
         self.diffusion = diffusion if diffusion is not None and diffusion.shares_gan_code else None
@@ -241,7 +252,7 @@ class Studio:
                 out[i] = session.images[i] / 255
             else:
                 out[i] = self.alphabet(session, picks.get(char, default), strength)[i]
-        return out
+        return tidy(out, session.drawn, amount=self.tidy) if self.tidy else out
 
 
 def render_glyphs(ttf: bytes, chars) -> tuple:

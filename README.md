@@ -38,8 +38,11 @@ tulisanku/              Python package (reusable code)
   adapt.py              per-person fine-tuning, anchoring and cleanup at generation time
   studio.py             the app's AI options: versions, style strength, i/j dot repair, audit-and-fix
   traits.py             "what the AI saw": slant, pen width, x-height, width vs. NIST writers; nearest font
+  neatness.py           how even an alphabet is (slant, size, place on the line, pen width); tidy the AI's letters
+  neat_stats.json       per-character reference values from neat handwriting fonts (scripts/neat_stats.py)
   handwriting_stats.json typical character heights + trait percentiles of NIST writers (scripts/handwriting_stats.py)
-  scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier + word context)
+  scan.py               photo -> letters: the printable sheet (corner squares) or any paper (classifier + word context),
+                        punctuation by shape and place on the line, or from the typed text
   font.py               glyph images -> traced, smoothed outlines -> TrueType / WOFF2 font, with design settings
   models/
     classifier.py       character classifier (legibility metric)
@@ -62,6 +65,9 @@ scripts/
   train_diffusion.py    few-shot diffusion model (sized for a 4 GB GPU)
   evaluate_adaptation.py fine-tuning / cleanup variants, with cross-validation over people
   style_stats.py        average GAN style code of NIST writers (for the style-strength slider and versions)
+  neat_stats.py         per-character reference values of neat handwriting -> tulisanku/neat_stats.json
+  evaluate_neatness.py  fine-tuned GAN and the tidy step on the drawn sessions (readability, style, evenness)
+  neatness_figure.py    before/after figure from the team's own session
   handwriting_stats.py  typical character heights and trait percentiles of NIST writers
   evaluate_studio.py    versions, style strength, dot repair, audit (--size: fonts without a capital)
   evaluate_scan.py      photo readers on simulated phone photos of real handwriting
@@ -102,7 +108,19 @@ Training and evaluation (after the NIST and drawn datasets are built):
 .venv/Scripts/python scripts/evaluate_gan.py checkpoints/gan_style/ema_015000.pt --name gan_style
 .venv/Scripts/python scripts/train_diffusion.py --style-from checkpoints/gan_style/ema_015000.pt --out checkpoints/diffusion_ganstyle
                                                                    # ~3.5 h; add --resume after an interruption
+# neater handwriting: fine-tune the GAN on 32 neat handwriting fonts (tulisanku.data.NEAT_FONTS), ~30 min
+.venv/Scripts/python scripts/train_gan.py --init checkpoints/gan_style/ema_015000.pt --init-critic checkpoints/gan_style/last.pt     --style-critic --freeze-style --neat 0.4 --lr-g 5e-5 --lr-d 5e-5 --steps 8000 --eval-every 2000 --out checkpoints/gan_neat
+.venv/Scripts/python scripts/neat_stats.py
+.venv/Scripts/python scripts/evaluate_neatness.py --checkpoints checkpoints/gan_style/ema_015000.pt checkpoints/gan_neat/ema_008000.pt --tidy 0 0.5 1
 ```
+
+Neater handwriting (`outputs/results/neatness_drawn.csv`, 32 drawn sessions, 5 letters each, scores on the
+AI-written letters): the fine-tuned GAN's letters read correctly 88.9% of the time instead of 81.3%
+(+7.6 ± 4.5 points), with the same style score; the tidy step halves the spread of slant (6.6° -> 3.3°)
+and cuts that of letter size and place on the line by 30-60%, with readability and style unchanged.
+The app uses both. (People's own handwriting varies more than either: slant spread 8.3°.) On NIST
+validation writers the fine-tune scores a little lower (readable 0.86 vs 0.89): it moved away from
+NIST's census-form printing, towards neat handwriting.
 
 The full-size diffusion model (23.9 M parameters, ~6.4 GB of GPU memory) is trained on Kaggle:
 `scripts/make_kaggle_bundle.py` packs code, processed fonts/NIST data and checkpoints (never the
@@ -139,7 +157,9 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
    unlikely (o/0, S/5, g/9), and size and descenders decide the case (o/O, y/Y). The ink cut-off
    adapts to the photo (a soft photo sent through a chat app has light strokes), ruled lines are
    taken out, faint marks (writing showing through the page) are left out, and i/j dots drawn as
-   small dashes are kept.
+   small dashes are kept. Punctuation (. , : ; - ' " ! ?) is read by its shape and place on the
+   line; with typed text, every typed mark is matched to the mark found between the same letters.
+   Your own punctuation goes into the font; marks you did not write are drawn with your pen width.
 2. **Check your letters**: the photo with what was found; fix labels, or type what you wrote and
    every label becomes exact (the text is matched to the marks found, so a missed letter or a
    stray mark does not break it); untick wrong ones, and make the font. The page says which
@@ -150,7 +170,9 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
    samples from `checkpoints/diffusion_large/` on a GPU, otherwise GAN variations) arrive in the
    background; pick one, or single letters, or reshape any letter's outline. A quality check reads
    back every AI letter (and checks that it sits on the line) and swaps failing ones for a version
-   that passes. When a few letters with strong features (a name, a very thin pen, very small
+   that passes. The AI's letters are tidied towards your own slant, sizes, line and pen width
+   (`tulisanku/neatness.py`), and your own letters are traced from the photo at 4x the detail the
+   models work with. When a few letters with strong features (a name, a very thin pen, very small
    lowercase) make the AI write many letters badly at full style, the app offers a clearer, plainer
    style with one click (`Studio.suggest_strength`; measured with `scripts/evaluate_studio.py --set
    drawn`: for the people it is offered to, readable AI letters 85% -> 94%, but less like them).

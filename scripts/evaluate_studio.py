@@ -69,7 +69,7 @@ def size_estimates(ks=(1, 3, 5), draws: int = 50) -> pd.DataFrame:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/gan_style/ema_015000.pt"))
+    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/gan_neat/ema_008000.pt"))
     parser.add_argument("--diffusion", type=Path, default=None, help="diffusion checkpoint for the versions")
     parser.add_argument("--guidance", type=float, default=1.0)
     parser.add_argument("--ddim-steps", type=int, default=25)
@@ -102,7 +102,8 @@ def main():
     gan = AdaptedGan(args.checkpoint, clean=True)
     diffusion = (DiffusionModel(args.diffusion, guidance=args.guidance, n_steps=args.ddim_steps)
                  if args.diffusion else None)
-    studio = Studio(gan, diffusion, args.checkpoint.parent / "style_stats.pt")
+    # the style statistics were measured with gan_style's style encoder; the neat fine-tune keeps it unchanged
+    studio = Studio(gan, diffusion, Path("checkpoints/gan_style/style_stats.pt"))
     audit_reader = Reader(AUDIT_CHECKPOINT) if AUDIT_CHECKPOINT.exists() else None
     print(f"versions: {studio.versions}; audit: {'on' if audit_reader else 'skipped (no audit classifier yet)'}",
           flush=True)

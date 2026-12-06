@@ -5,21 +5,26 @@ For every character:
               traced outline is round instead of following the pixel staircase.
   2. Trace    the line where ink = 0.5 (marching squares, via contourpy): closed polygons
               for the outside of every stroke and the inside of holes (o, e, 8 ...).
-  3. Clean    drop tiny specks; simplify every polygon (Ramer-Douglas-Peucker), keeping
-              it within a fraction of a pixel of the trace.
-  4. Smooth   use the polygon points as TrueType off-curve points: the font renderer then
+  3. Smooth   average every outline point with its neighbours along the outline (a Gaussian
+              over arc length, CONTOUR_SMOOTH_PX): small bumps from the 64-px images disappear,
+              the letter's shape stays. Then drop tiny specks and simplify every polygon
+              (Ramer-Douglas-Peucker), keeping it within a fraction of a pixel of the trace.
+  4. Curve    use the polygon points as TrueType off-curve points: the font renderer then
               draws a smooth quadratic B-spline through them.
   5. Place    convert pixels to font units with the dataset layout (baseline at row 43,
               cap height 36 px = 700 units), add side bearings, and orient outer contours
               clockwise and holes counter-clockwise (the TrueType rule for ink vs. hole).
-The model only knows 0-9, A-Z, a-z, so a few punctuation marks (. , : ; - ') are drawn as
-simple pen shapes with the writer's measured stroke width.
+The model only knows 0-9, A-Z, a-z. Punctuation (PUNCTUATION) comes from the person's photo when
+the reader found it there (their own . , : ; - ' " ! ?), else it is drawn by rule with a round pen
+of the writer's measured stroke width, on the same 64-px grid as the letters, and traced like them
+(so weight and smoothness apply to it too).
 
 Design settings (the app's sliders; the defaults give exactly the plain font):
   weight    move every stroke edge outwards (or inwards) by this many 64-px pixels, before tracing
   slant     lean the outlines right by this many degrees (a shear: x += y * tan(angle))
   spacing   multiply the space beside every letter and the width of the space character
-  smooth    multiply the blur and the simplification tolerance: rounder, calmer outlines
+  smooth    multiply the blur, the smoothing along the outline and the simplification
+            tolerance: rounder, calmer outlines
   bounce    shift every character up or down (up to 2 px) and tilt it (up to 4 degrees) by its
             own fixed random amount, so typed text looks less mechanical, like real writing
 
@@ -38,18 +43,20 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from matplotlib.path import Path as Polygon
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, zoom
+from PIL import Image, ImageDraw
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, gaussian_filter1d, label, zoom
 
 from .charset import CHARSET
-from .nist import BASELINE_ROW, CAP_HEIGHT, X_HEIGHT_LETTERS
+from .nist import BASELINE_ROW, CAP_HEIGHT, SIZE, X_HEIGHT_LETTERS
 
 UPM = 1000                     # font units per em
 UNITS_PER_PX = 700 / CAP_HEIGHT
 ZOOM, BLUR = 4, 1.0            # upscaling factor; blur in upscaled pixels
+CONTOUR_SMOOTH_PX = 0.6        # smoothing along the outline (Gaussian sigma), in 64-px image pixels
 TOLERANCE_PX = 0.15            # simplification error allowed, in 64-px image pixels
 MIN_AREA_PX = 1.5              # outlines smaller than this (in px^2) are specks
 SIDE_BEARING, SPACE_WIDTH = 50, 280
-PUNCTUATION = ".,:;-'"
+PUNCTUATION = ".,:;-'\"!?()"
 OFL = ("This Font Software is licensed under the SIL Open Font License, Version 1.1. "
        "This license is available with a FAQ at: https://openfontlicense.org")
 
@@ -127,17 +134,37 @@ def _simplify_closed(poly: np.ndarray, tolerance: float) -> np.ndarray:
     return np.concatenate([_rdp(poly[:far + 1], tolerance)[:-1], _rdp(np.vstack([poly[far:], poly[:1]]), tolerance)[:-1]])
 
 
-def trace(image: np.ndarray, blur: float = BLUR, tolerance: float = TOLERANCE_PX) -> list:
-    """Outline polygons of one glyph image (64x64, ink 0..1) in font units (x right, y up,
-    baseline at y = 0), simplified but not yet oriented."""
-    big = np.pad(gaussian_filter(zoom(np.asarray(image, np.float64), ZOOM, order=3), blur), 1)  # pad: close at borders
-    scale = (image.shape[0] - 1) / (big.shape[0] - 3)  # zoom maps the corner pixels onto each other
+def smooth_contour(xy: np.ndarray, sigma: float, spacing: float = 0.25) -> np.ndarray:
+    """A closed outline, resampled every `spacing` px along its length and smoothed with a
+    Gaussian of `sigma` px over arc length (wrapping around, since the outline is closed)."""
+    if sigma <= 0:
+        return xy
+    closed = np.vstack([xy, xy[:1]])
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(closed, axis=0).T))])
+    n = int(arc[-1] / spacing)
+    if n < 8:
+        return xy
+    t = np.linspace(0, arc[-1], n, endpoint=False)
+    points = np.column_stack([np.interp(t, arc, closed[:, 0]), np.interp(t, arc, closed[:, 1])])
+    return gaussian_filter1d(points, sigma / (arc[-1] / n), axis=0, mode="wrap")
+
+
+def trace(image: np.ndarray, blur: float = BLUR, tolerance: float = TOLERANCE_PX,
+          contour_smooth: float = CONTOUR_SMOOTH_PX) -> list:
+    """Outline polygons of one glyph image (ink 0..1) in font units (x right, y up, baseline at
+    y = 0), simplified but not yet oriented. 64x64 as usual, or a larger image in the same layout
+    (e.g. 256x256: the person's own letters, see nist.place_writer(large=True)), upscaled less."""
+    f = image.shape[0] / SIZE                          # 1 for 64 px, 4 for 256 px
+    up = max(1, round(ZOOM / f))
+    img = np.asarray(image, np.float64)
+    big = np.pad(gaussian_filter(zoom(img, up, order=3) if up > 1 else img, blur), 1)  # pad: close at borders
+    scale = (image.shape[0] - 1) / (big.shape[0] - 3) / f  # -> 64-px image coordinates
     polys = []
     for line in contourpy.contour_generator(z=big, line_type=contourpy.LineType.Separate).lines(0.5):
         xy = (line[:-1] - 1) * scale                          # upscaled -> 64-px image coordinates
         if len(xy) < 3 or abs(_area(xy)) < MIN_AREA_PX:
             continue
-        xy = _simplify_closed(xy, tolerance)
+        xy = _simplify_closed(smooth_contour(xy, contour_smooth), tolerance)
         if len(xy) >= 3:
             polys.append(np.column_stack([xy[:, 0], BASELINE_ROW - xy[:, 1]]) * UNITS_PER_PX)
     return polys
@@ -154,15 +181,44 @@ def orient(polys: list) -> list:
     return out
 
 
-def _capsule(p0, p1, width: float, n: int = 8) -> np.ndarray:
-    """A pen stroke from p0 to p1 with a round pen: two half circles joined by straight sides."""
-    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
-    angle = np.arctan2(*(p1 - p0)[::-1])
-    a0 = angle + np.pi / 2 + np.linspace(0, np.pi, n)   # half circle around p0 (the far side)
-    a1 = angle - np.pi / 2 + np.linspace(0, np.pi, n)   # half circle around p1
-    r = width / 2
-    return np.vstack([p0 + r * np.column_stack([np.cos(a0), np.sin(a0)]),
-                      p1 + r * np.column_stack([np.cos(a1), np.sin(a1)])])
+def pen_marks(width_px: float, x_height_px: float) -> dict:
+    """Punctuation drawn with a round pen, as 64x64 images (ink 0..1) in the dataset layout
+    (baseline row BASELINE_ROW, capitals CAP_HEIGHT px): {char: image}."""
+    w, xh, cap, up = width_px, x_height_px, CAP_HEIGHT, 4
+    x0 = 16.0
+    dot = lambda x, y: ("dot", [(x, y)], 1.2 * w)
+    tick = lambda x: ("line", [(x, cap), (x - 0.2 * w, cap - 2.5 * w)], 1.1 * w)
+    comma = ("line", [(x0 + 0.2 * w, 0.6 * w), (x0 - 0.4 * w, -2.2 * w)], 1.1 * w)
+
+    def arc(cx, cy, r, a0, a1, n=24):
+        a = np.radians(np.linspace(a0, a1, n))
+        return list(zip(cx + r * np.cos(a), cy + r * np.sin(a)))
+
+    qx, qy, qr = x0 + 0.25 * cap, 0.72 * cap, 0.2 * cap
+    hook = arc(qx, qy, qr, 160, -60)
+    shapes = {
+        ".": [dot(x0, 0.6 * w)], ",": [comma], ":": [dot(x0, 0.6 * w), dot(x0, 0.85 * xh)],
+        ";": [comma, dot(x0 + 0.2 * w, 0.85 * xh)],
+        "-": [("line", [(x0, 0.5 * xh), (x0 + 0.6 * xh, 0.5 * xh)], w)],
+        "'": [tick(x0)], '"': [tick(x0), tick(x0 + 2.8 * w)],
+        "!": [("line", [(x0, cap), (x0, 0.6 * w + 3.2 * w)], w), dot(x0, 0.6 * w)],
+        "?": [("line", hook + [(qx, qy - qr - 0.1 * cap), (qx, 0.6 * w + 3.2 * w)], w), dot(qx, 0.6 * w)],
+        "(": [("line", arc(x0 + 0.55 * cap, 0.35 * cap, 0.62 * cap, 122, 238), w)],
+        ")": [("line", arc(x0 - 0.07 * cap, 0.35 * cap, 0.62 * cap, 58, -58), w)],
+    }
+    out = {}
+    for ch, parts in shapes.items():
+        img = Image.new("L", (SIZE * up, SIZE * up), 0)
+        draw = ImageDraw.Draw(img)
+        for kind, points, width in parts:
+            pts = [(x * up, (BASELINE_ROW - y) * up) for x, y in points]
+            r = width * up / 2
+            if kind == "line":
+                draw.line(pts, fill=255, width=max(1, round(width * up)), joint="curve")
+            for x, y in (pts if kind == "dot" else [pts[0], pts[-1]]):  # round pen ends, and dots
+                draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+        out[ch] = np.asarray(img.resize((SIZE, SIZE), Image.Resampling.BOX), np.float32) / 255
+    return out
 
 
 def stroke_width(polys_per_glyph: list) -> float:
@@ -171,16 +227,6 @@ def stroke_width(polys_per_glyph: list) -> float:
     area = -sum(_area(p) for polys in polys_per_glyph for p in polys)  # ink is clockwise = negative area
     perimeter = sum(np.hypot(*np.diff(np.vstack([p, p[:1]]), axis=0).T).sum() for polys in polys_per_glyph for p in polys)
     return float(np.clip(2 * area / max(perimeter, 1), 25, 200))
-
-
-def punctuation(width: float, x_height: float) -> dict:
-    """Simple pen-drawn punctuation in font units (origin on the baseline)."""
-    dot = _capsule((0, width * 0.6), (0, width * 0.6 + 1), width * 1.2)
-    comma = _capsule((width * 0.2, width * 0.6), (-width * 0.4, -width * 2.2), width * 1.1)
-    high = (0, x_height * 0.85)
-    return {".": [dot], ",": [comma], ":": [dot, dot + high], ";": [comma, dot + high],
-            "-": [_capsule((0, x_height * 0.5), (x_height * 0.6, x_height * 0.5), width)],
-            "'": [_capsule((0, 700), (-width * 0.2, 700 - width * 2.5), width * 1.1)]}
 
 
 def _bounce(polys: list, char: str, amount: float) -> list:
@@ -232,8 +278,9 @@ def outline(image: np.ndarray, design: Design = Design()) -> list:
     builds them (weight and smoothness applied; bounce, slant and spacing come later)."""
     image = np.asarray(image, np.float32)
     if design.weight:
-        image = thicken(image, design.weight, keep_apart=True)
-    return orient(trace(image, BLUR * design.smooth, TOLERANCE_PX * design.smooth))
+        f = image.shape[0] / SIZE
+        image = thicken(image, design.weight * f, up=max(1, round(4 / f)), keep_apart=True)
+    return orient(trace(image, BLUR * design.smooth, TOLERANCE_PX * design.smooth, CONTOUR_SMOOTH_PX * design.smooth))
 
 
 def simplify(polys: list, tolerance_px: float = 0.5) -> list:
@@ -247,16 +294,24 @@ def _x_height(outlines: dict) -> float:
     return float(np.median(xh)) if xh else 420.0
 
 
-def glyph_outlines(images: np.ndarray, chars: str = CHARSET, design: Design = Design(), edits: dict = None) -> dict:
+def glyph_outlines(images: np.ndarray, chars: str = CHARSET, design: Design = Design(), edits: dict = None,
+                   marks: dict = None, large: dict = None) -> dict:
     """{char: oriented outline polygons in font units} for every character and the punctuation,
     before bounce, slant and spacing (which make_font and the app's live preview apply on top).
     edits: {char: outline polygons} drawn in the glyph editor; used instead of tracing those
-    characters (their orientation is recomputed, so any edit stays valid)."""
-    edits = edits or {}
-    outlines = {ch: orient([np.asarray(p, np.float64) for p in edits[ch]]) if ch in edits else outline(img, design)
-                for ch, img in zip(chars, images)}
+    characters (their orientation is recomputed, so any edit stays valid).
+    marks: {punctuation char: 64x64 image} the person's own punctuation from the photo, used
+    instead of the pen-drawn shapes. large: {char: larger image, same layout} used instead of the
+    64-px image (the person's own letters, at the photo's detail)."""
+    edits, large = edits or {}, large or {}
+    outlines = {ch: orient([np.asarray(p, np.float64) for p in edits[ch]]) if ch in edits
+                else outline(large.get(ch, img), design) for ch, img in zip(chars, images)}
     drawn = [polys for polys in outlines.values() if polys]
-    outlines.update({ch: orient(polys) for ch, polys in punctuation(stroke_width(drawn), _x_height(outlines)).items()})
+    pen = pen_marks(stroke_width(drawn) / UNITS_PER_PX, _x_height(outlines) / UNITS_PER_PX)
+    marks = {ch: img for ch, img in (marks or {}).items() if ch in PUNCTUATION}
+    for ch in PUNCTUATION:
+        polys = outline(marks[ch], design) if ch in marks else []
+        outlines[ch] = polys or outline(pen[ch], design)  # an empty mark falls back to the pen shape
     return outlines
 
 
@@ -279,10 +334,10 @@ def outline_data(outlines: dict, design: Design = Design()) -> dict:
 
 
 def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Design = Design(),
-              edits: dict = None, outlines: dict = None) -> TTFont:
+              edits: dict = None, outlines: dict = None, marks: dict = None, large: dict = None) -> TTFont:
     """images [len(chars), 64, 64] with ink 0..1 -> a TrueType font (in memory).
     outlines: the result of glyph_outlines(images, chars, design, edits), if already made."""
-    outlines = dict(outlines) if outlines is not None else glyph_outlines(images, chars, design, edits)
+    outlines = dict(outlines) if outlines is not None else glyph_outlines(images, chars, design, edits, marks, large)
     x_height = _x_height(outlines)
     if design.bounce:
         outlines = {ch: _bounce(polys, ch, design.bounce) for ch, polys in outlines.items()}

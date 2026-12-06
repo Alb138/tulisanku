@@ -1,0 +1,439 @@
+{
+ "source": "32 neat handwriting fonts (training split), via scripts/neat_stats.py",
+ "chars": {
+  "0": {
+   "slant_offset": 0.94,
+   "slant_std": 2.93,
+   "height": 0.931,
+   "bottom": -1.0,
+   "stroke_ratio": 0.968
+  },
+  "1": {
+   "slant_offset": -1.05,
+   "slant_std": 3.95,
+   "height": 0.944,
+   "bottom": -0.5,
+   "stroke_ratio": 1.048
+  },
+  "2": {
+   "slant_offset": 4.29,
+   "slant_std": 5.18,
+   "height": 0.958,
+   "bottom": -1.0,
+   "stroke_ratio": 0.961
+  },
+  "3": {
+   "slant_offset": -1.2,
+   "slant_std": 4.58,
+   "height": 0.958,
+   "bottom": -0.5,
+   "stroke_ratio": 0.931
+  },
+  "4": {
+   "slant_offset": -8.75,
+   "slant_std": 8.41,
+   "height": 0.958,
+   "bottom": 0.0,
+   "stroke_ratio": 1.075
+  },
+  "5": {
+   "slant_offset": -4.59,
+   "slant_std": 4.92,
+   "height": 0.958,
+   "bottom": 0.0,
+   "stroke_ratio": 0.993
+  },
+  "6": {
+   "slant_offset": -1.99,
+   "slant_std": 4.88,
+   "height": 0.917,
+   "bottom": -1.0,
+   "stroke_ratio": 0.963
+  },
+  "7": {
+   "slant_offset": -0.04,
+   "slant_std": 7.8,
+   "height": 0.944,
+   "bottom": 0.0,
+   "stroke_ratio": 0.989
+  },
+  "8": {
+   "slant_offset": -0.05,
+   "slant_std": 5.21,
+   "height": 0.944,
+   "bottom": -0.5,
+   "stroke_ratio": 0.97
+  },
+  "9": {
+   "slant_offset": -7.43,
+   "slant_std": 5.57,
+   "height": 0.972,
+   "bottom": 0.0,
+   "stroke_ratio": 1.017
+  },
+  "A": {
+   "slant_offset": 0.64,
+   "slant_std": 4.66,
+   "height": 1.056,
+   "bottom": -0.5,
+   "stroke_ratio": 1.017
+  },
+  "B": {
+   "slant_offset": -1.57,
+   "slant_std": 3.69,
+   "height": 1.056,
+   "bottom": -1.0,
+   "stroke_ratio": 1.05
+  },
+  "C": {
+   "slant_offset": 0.1,
+   "slant_std": 3.95,
+   "height": 1.042,
+   "bottom": -0.5,
+   "stroke_ratio": 0.944
+  },
+  "D": {
+   "slant_offset": -0.53,
+   "slant_std": 5.33,
+   "height": 1.056,
+   "bottom": 0.0,
+   "stroke_ratio": 1.018
+  },
+  "E": {
+   "slant_offset": 0.13,
+   "slant_std": 3.02,
+   "height": 1.042,
+   "bottom": -1.0,
+   "stroke_ratio": 1.074
+  },
+  "F": {
+   "slant_offset": 11.97,
+   "slant_std": 4.37,
+   "height": 1.028,
+   "bottom": -0.5,
+   "stroke_ratio": 1.084
+  },
+  "G": {
+   "slant_offset": -2.05,
+   "slant_std": 4.5,
+   "height": 1.056,
+   "bottom": 0.5,
+   "stroke_ratio": 0.978
+  },
+  "H": {
+   "slant_offset": 0.74,
+   "slant_std": 5.29,
+   "height": 1.028,
+   "bottom": -0.5,
+   "stroke_ratio": 1.089
+  },
+  "I": {
+   "slant_offset": 0.44,
+   "slant_std": 2.41,
+   "height": 1.014,
+   "bottom": -1.0,
+   "stroke_ratio": 1.049
+  },
+  "J": {
+   "slant_offset": 10.75,
+   "slant_std": 6.14,
+   "height": 1.056,
+   "bottom": -0.5,
+   "stroke_ratio": 1.005
+  },
+  "K": {
+   "slant_offset": -2.13,
+   "slant_std": 4.76,
+   "height": 1.028,
+   "bottom": -1.0,
+   "stroke_ratio": 0.967
+  },
+  "L": {
+   "slant_offset": -15.4,
+   "slant_std": 4.71,
+   "height": 1.028,
+   "bottom": -0.5,
+   "stroke_ratio": 1.076
+  },
+  "M": {
+   "slant_offset": -0.4,
+   "slant_std": 5.43,
+   "height": 1.028,
+   "bottom": -1.0,
+   "stroke_ratio": 1.071
+  },
+  "N": {
+   "slant_offset": -6.66,
+   "slant_std": 6.65,
+   "height": 1.028,
+   "bottom": -1.5,
+   "stroke_ratio": 1.05
+  },
+  "O": {
+   "slant_offset": 0.39,
+   "slant_std": 3.01,
+   "height": 1.056,
+   "bottom": -1.0,
+   "stroke_ratio": 0.982
+  },
+  "P": {
+   "slant_offset": 13.02,
+   "slant_std": 5.48,
+   "height": 1.042,
+   "bottom": -1.0,
+   "stroke_ratio": 1.027
+  },
+  "Q": {
+   "slant_offset": -4.4,
+   "slant_std": 5.01,
+   "height": 1.111,
+   "bottom": 3.0,
+   "stroke_ratio": 0.984
+  },
+  "R": {
+   "slant_offset": -1.88,
+   "slant_std": 4.24,
+   "height": 1.056,
+   "bottom": -0.5,
+   "stroke_ratio": 1.004
+  },
+  "S": {
+   "slant_offset": -4.04,
+   "slant_std": 3.8,
+   "height": 1.042,
+   "bottom": -1.0,
+   "stroke_ratio": 0.932
+  },
+  "T": {
+   "slant_offset": 0.19,
+   "slant_std": 4.16,
+   "height": 1.042,
+   "bottom": -0.5,
+   "stroke_ratio": 1.094
+  },
+  "U": {
+   "slant_offset": 0.39,
+   "slant_std": 5.17,
+   "height": 1.014,
+   "bottom": -1.0,
+   "stroke_ratio": 1.004
+  },
+  "V": {
+   "slant_offset": 1.4,
+   "slant_std": 6.32,
+   "height": 1.042,
+   "bottom": -1.0,
+   "stroke_ratio": 0.962
+  },
+  "W": {
+   "slant_offset": 1.95,
+   "slant_std": 5.53,
+   "height": 1.028,
+   "bottom": -1.5,
+   "stroke_ratio": 1.01
+  },
+  "X": {
+   "slant_offset": 1.65,
+   "slant_std": 5.6,
+   "height": 1.056,
+   "bottom": 0.0,
+   "stroke_ratio": 0.926
+  },
+  "Y": {
+   "slant_offset": 0.81,
+   "slant_std": 5.38,
+   "height": 1.056,
+   "bottom": 1.0,
+   "stroke_ratio": 0.928
+  },
+  "Z": {
+   "slant_offset": 5.75,
+   "slant_std": 5.15,
+   "height": 1.014,
+   "bottom": -1.0,
+   "stroke_ratio": 1.003
+  },
+  "a": {
+   "slant_offset": 2.17,
+   "slant_std": 6.6,
+   "height": 0.667,
+   "bottom": -1.0,
+   "stroke_ratio": 0.991
+  },
+  "b": {
+   "slant_offset": -8.78,
+   "slant_std": 3.75,
+   "height": 1.083,
+   "bottom": -1.0,
+   "stroke_ratio": 1.044
+  },
+  "c": {
+   "slant_offset": 0.48,
+   "slant_std": 5.3,
+   "height": 0.639,
+   "bottom": -1.0,
+   "stroke_ratio": 0.915
+  },
+  "d": {
+   "slant_offset": 10.91,
+   "slant_std": 2.94,
+   "height": 1.056,
+   "bottom": -1.0,
+   "stroke_ratio": 1.04
+  },
+  "e": {
+   "slant_offset": 2.14,
+   "slant_std": 4.4,
+   "height": 0.611,
+   "bottom": -1.0,
+   "stroke_ratio": 0.929
+  },
+  "f": {
+   "slant_offset": 7.73,
+   "slant_std": 3.82,
+   "height": 1.097,
+   "bottom": 1.5,
+   "stroke_ratio": 1.027
+  },
+  "g": {
+   "slant_offset": 0.22,
+   "slant_std": 5.55,
+   "height": 1.069,
+   "bottom": 15.0,
+   "stroke_ratio": 1.005
+  },
+  "h": {
+   "slant_offset": -13.2,
+   "slant_std": 4.7,
+   "height": 1.042,
+   "bottom": -1.5,
+   "stroke_ratio": 1.033
+  },
+  "i": {
+   "slant_offset": -0.1,
+   "slant_std": 2.58,
+   "height": 0.806,
+   "bottom": -1.5,
+   "stroke_ratio": 0.919
+  },
+  "j": {
+   "slant_offset": 7.64,
+   "slant_std": 2.88,
+   "height": 1.306,
+   "bottom": 15.0,
+   "stroke_ratio": 0.933
+  },
+  "k": {
+   "slant_offset": -9.93,
+   "slant_std": 4.9,
+   "height": 1.056,
+   "bottom": -1.0,
+   "stroke_ratio": 0.976
+  },
+  "l": {
+   "slant_offset": -0.2,
+   "slant_std": 2.52,
+   "height": 1.056,
+   "bottom": -1.0,
+   "stroke_ratio": 1.024
+  },
+  "m": {
+   "slant_offset": -2.58,
+   "slant_std": 11.14,
+   "height": 0.611,
+   "bottom": -1.0,
+   "stroke_ratio": 1.046
+  },
+  "n": {
+   "slant_offset": -2.38,
+   "slant_std": 7.1,
+   "height": 0.639,
+   "bottom": -1.0,
+   "stroke_ratio": 1.018
+  },
+  "o": {
+   "slant_offset": 1.72,
+   "slant_std": 4.3,
+   "height": 0.597,
+   "bottom": -1.0,
+   "stroke_ratio": 0.949
+  },
+  "p": {
+   "slant_offset": 11.81,
+   "slant_std": 3.49,
+   "height": 1.056,
+   "bottom": 15.0,
+   "stroke_ratio": 1.025
+  },
+  "q": {
+   "slant_offset": -10.75,
+   "slant_std": 3.97,
+   "height": 1.056,
+   "bottom": 15.0,
+   "stroke_ratio": 1.009
+  },
+  "r": {
+   "slant_offset": 17.57,
+   "slant_std": 5.87,
+   "height": 0.625,
+   "bottom": -1.5,
+   "stroke_ratio": 1.004
+  },
+  "s": {
+   "slant_offset": -3.03,
+   "slant_std": 3.69,
+   "height": 0.694,
+   "bottom": -1.0,
+   "stroke_ratio": 0.893
+  },
+  "t": {
+   "slant_offset": -1.81,
+   "slant_std": 4.44,
+   "height": 0.931,
+   "bottom": -1.0,
+   "stroke_ratio": 1.045
+  },
+  "u": {
+   "slant_offset": -2.92,
+   "slant_std": 8.03,
+   "height": 0.597,
+   "bottom": -1.0,
+   "stroke_ratio": 1.002
+  },
+  "v": {
+   "slant_offset": 0.57,
+   "slant_std": 8.59,
+   "height": 0.611,
+   "bottom": -1.0,
+   "stroke_ratio": 0.941
+  },
+  "w": {
+   "slant_offset": 0.12,
+   "slant_std": 10.73,
+   "height": 0.611,
+   "bottom": -1.0,
+   "stroke_ratio": 0.979
+  },
+  "x": {
+   "slant_offset": -0.29,
+   "slant_std": 5.11,
+   "height": 0.681,
+   "bottom": -0.5,
+   "stroke_ratio": 0.893
+  },
+  "y": {
+   "slant_offset": 1.53,
+   "slant_std": 5.3,
+   "height": 1.069,
+   "bottom": 16.0,
+   "stroke_ratio": 0.987
+  },
+  "z": {
+   "slant_offset": 4.03,
+   "slant_std": 3.57,
+   "height": 0.667,
+   "bottom": -1.0,
+   "stroke_ratio": 0.998
+  }
+ }
+}

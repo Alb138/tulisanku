@@ -104,11 +104,14 @@ def capital_height(crops: dict, typical: dict = None):
     return float(np.median(estimates)) if estimates else None
 
 
-def place_writer(glyphs: dict, stats=None, typical: dict = None) -> tuple:
+def place_writer(glyphs: dict, stats=None, typical: dict = None, large: bool = False) -> tuple:
     """Turn one writer's {char: ink scan} into ([62, 64, 64] images, [62] mask).
 
     `stats` (optional Counter) counts the cleaning steps applied. `typical`: see capital_height
     (without it, a writer with no capital letters gives None, as for the datasets).
+    large: also return the letters at SUPERSAMPLE x the size ({char: [256, 256] uint8}, same layout),
+    before they are shrunk for the models: the app builds the person's own letters from these, so
+    detail of the photo that 64 px cannot hold (a thin stroke, a small hook) stays in the font.
     """
     crops = {}
     for char, ink in glyphs.items():
@@ -135,6 +138,7 @@ def place_writer(glyphs: dict, stats=None, typical: dict = None) -> tuple:
 
     images = np.zeros((len(CHARSET), SIZE, SIZE), np.uint8)
     mask = np.zeros(len(CHARSET), bool)
+    big_letters = {}
     for char, crop in crops.items():
         h, w = crop.shape
         s = min(scale, 0.95 * canvas / max(h, w))  # shrink the rare letter that would not fit
@@ -148,4 +152,6 @@ def place_writer(glyphs: dict, stats=None, typical: dict = None) -> tuple:
         i = CHAR_TO_INDEX[char]
         images[i] = np.asarray(big.resize((SIZE, SIZE), Image.Resampling.BOX))
         mask[i] = True
-    return images, mask
+        if large:
+            big_letters[char] = np.asarray(big)
+    return (images, mask, big_letters) if large else (images, mask)

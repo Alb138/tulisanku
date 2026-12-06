@@ -30,6 +30,12 @@ read_freeform(photo, reader, text): letters written anywhere, printed (not joine
      so size and position still tell c from C and o from O
   5. label: the character classifier's top 3; or, if the person typed what they wrote and the
      number of letters matches, the typed text in reading order
+  6. punctuation (the classifier only knows 0-9, A-Z, a-z): small marks are read by their shape
+     and where they sit on their line (_punctuation): a dot on the line ".", a mark hanging just
+     below it ",", a short tick near the top "'" (two side by side: a quote), a flat dash at
+     middle height "-", two small marks stacked ":" / ";", and a stroke with a dot BELOW it
+     "!" (thin) or "?" (curved, wider) - an i or j has its dot above. They are kept with their
+     place on the line (Detected.placed), so the font can use the person's own punctuation.
 """
 from dataclasses import dataclass, field
 
@@ -46,6 +52,7 @@ INK_LOW, INK_HIGH = 0.35, 0.6   # darkness -> ink (the sheet's gray printing is 
 PX_PER_MM = 10                  # straightened sheet resolution
 INSET_MM = 0.9                  # cut boxes this far inside their printed border
 MAX_LETTERS = 200
+READ_PUNCTUATION = ".,:;-'\"!?()"   # punctuation the person can type in "What did you write?"
 
 
 class ScanError(ValueError):
@@ -61,6 +68,8 @@ class Detected:
     confidence: float = 1.0
     line: int = 0
     extra: bool = False              # with typed text: a mark that matched no typed character
+    kind: str = "letter"             # "letter", or "punct" (read by shape, see _punctuation)
+    placed: np.ndarray = None        # 64x64 (ink 0..1) in the dataset layout: size and place on the line kept
 
 
 def prepare(photo: Image.Image) -> np.ndarray:
@@ -207,6 +216,12 @@ def _merge(boxes: np.ndarray, areas: np.ndarray, height: float) -> list:
             dot = sy1 <= by0_ and max(sx1 - sx0, sy1 - sy0) < 0.5 * height and bx1_ - bx0_ < 0.7 * (by1_ - by0_)
             if gap > (1.0 if dot else 0.6) * height:
                 continue
+            # a small mark low down at the side of a letter (a comma tucked under the letter before
+            # it) is not part of it; a dot centred under a stroke (! ?) still is
+            bh_, sh_ = by1_ - by0_, sy1 - sy0
+            low_side = sy0 > by1_ - 0.25 * bh_ and abs((sx0 + sx1) / 2 - (bx0_ + bx1_) / 2) > 0.3 * (bx1_ - bx0_)                 and (max(sx1 - sx0, sh_) < 0.35 * bh_ or (sy1 > by1_ + 0.1 * bh_ and max(sx1 - sx0, sh_) < 0.7 * bh_))
+            if low_side:
+                continue
             sx = (boxes[small][0] + boxes[small][2]) / 2
             near = boxes[big][0] - 0.25 * height <= sx <= boxes[big][2] + 0.25 * height
             if overlap >= 0.5 * min(ax1 - ax0, bx1 - bx0) or (near and gap > 0 and (dot or areas[small] < 0.25 * areas[big])):
@@ -294,6 +309,46 @@ def _local_baselines(b: np.ndarray, h: float) -> np.ndarray:
         on_line = near[np.abs(near - guess) < 0.25 * h]
         bases[k] = float(np.median(on_line)) if len(on_line) else guess
     return bases
+
+
+def _punctuation(parts: np.ndarray, base: float, cap: float, small_only: bool = False):
+    """The punctuation mark a group of blobs is, from its shape and its place on the line, or None.
+    parts: the blobs' boxes [(x0, y0, x1, y1)] (photo pixels, y down); base: the line's baseline
+    under it; cap: the line's capital height. small_only: only the marks that cannot be a letter
+    (for groups the size of a letter: - ! ?)."""
+    parts = np.asarray(parts, np.float64)
+    up = lambda y: (base - y) / cap                        # height above the baseline, in capitals
+    size = lambda p: ((p[2] - p[0]) / cap, (p[3] - p[1]) / cap)
+    if len(parts) == 1:
+        w, h = size(parts[0])
+        top, bottom = up(parts[0][1]), up(parts[0][3])
+        if w >= 2 * h and h < 0.25 and 0.15 <= w <= 1.0 and 0.15 <= (top + bottom) / 2 <= 0.75:
+            return "-"
+        if small_only:
+            return None
+        if max(w, h) < 0.35 and -0.15 <= bottom <= 0.25 and top < 0.45:
+            return "," if bottom < -0.08 and h > 1.3 * w else "."
+        if h < 0.6 and w < 0.35 and -0.6 < bottom < -0.05 and top < 0.45 and h > 1.3 * w:
+            return ","
+        if h < 0.55 and w < 0.3 and bottom > 0.45 and top < 1.35:
+            return "'"
+        return None
+    if len(parts) == 2:
+        a, b = sorted(parts, key=lambda p: p[1])            # a starts higher than b
+        (aw, ah), (bw, bh) = size(a), size(b)
+        stacked = a[3] <= b[1] + 0.05 * cap and min(a[2], b[2]) - max(a[0], b[0]) > -0.2 * cap
+        if not stacked:
+            return None
+        b_bottom = up(b[3])
+        dot = 0.06 <= min(bw, bh) and max(bw, bh) < 0.35 and 0.4 <= bw / bh <= 2.5  # a real dot, not a speck
+        if ah >= 0.6 and dot and b[1] > a[3] and -0.2 <= b_bottom <= 0.25:
+            return "!" if aw < 0.35 * ah else "?"           # a dot BELOW a stroke, with a gap (an i has it above)
+        if not small_only and max(aw, ah) < 0.35 and max(bw, bh) < 0.6 and -0.6 <= b_bottom <= 0.25                 and up(a[3]) > 0.2 and up(a[1]) < 1.0:
+            if b_bottom < -0.08 and bh > 1.3 * bw and up(b[1]) < 0.35:
+                return ";"                                  # a comma under a dot
+            if max(bw, bh) < 0.35 and 0.4 <= bw / max(bh, 1e-6) <= 2.5:
+                return ":"                                  # two dots (an i's stem is tall and thin)
+    return None
 
 
 # Letters whose capital has the same shape, only bigger: size decides the case.
@@ -485,16 +540,21 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
     letter_boxes, letter_areas = np.array(letter_boxes), np.array(letter_areas)
     sizes = letter_boxes[:, 3] - letter_boxes[:, 1]
     real = (letter_areas >= 0.15 * np.median(letter_areas)) | (sizes >= 0.35 * np.median(sizes))  # not specks / commas
-    crops = {}
-    for i in np.flatnonzero(real):
-        x0, y0, x1, y1 = (int(v) for v in letter_boxes[i])
-        own = np.isin(blobs[y0:y1, x0:x1], letters[i] + 1)
-        crops[i] = np.where(ndimage.binary_dilation(own, iterations=2), ink[y0:y1, x0:x1], 0).astype(np.uint8)
+    def crop(members):
+        x0, y0 = int(boxes[members, 0].min()), int(boxes[members, 1].min())
+        x1, y1 = int(boxes[members, 2].max()), int(boxes[members, 3].max())
+        own = np.isin(blobs[y0:y1, x0:x1], np.asarray(members) + 1)
+        return np.where(ndimage.binary_dilation(own, iterations=2), ink[y0:y1, x0:x1], 0).astype(np.uint8)
+
+    crops = {i: crop(letters[i]) for i in np.flatnonzero(real)}
     # faint marks (writing showing through from the other side of the page, pencil smudges) are
     # much lighter than the pen: drop letters whose ink is far lighter than the typical letter's
     strength = {i: float(np.median(c[c > 100])) if (c > 100).any() else 0.0 for i, c in crops.items()}
     typical = float(np.median(list(strength.values())))
     order = [i for i in crops if strength[i] >= 0.6 * typical]
+    # the small marks left over may be punctuation (read by shape once the lines are known)
+    small = {i: crop(letters[i]) for i in np.flatnonzero(~real)}
+    small = {i: c for i, c in small.items() if (c > 100).any() and np.median(c[c > 100]) >= 0.6 * typical}
     # the letters that are left are real: a faint one (a light pen, a soft photo) is brightened so its
     # strokes are as dark as a normal pen's, for the classifier (trained on solid strokes) and the font
     for i in order:
@@ -509,31 +569,91 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
         raise ScanError(f"found more than {MAX_LETTERS} letters - photograph fewer at a time")
     slope = _skew(letter_boxes[order])
 
-    detected, caps = [], []
-    for line_no, line in enumerate(_lines(letter_boxes[order], slope)):
-        idx = [order[i] for i in line]
-        b = letter_boxes[idx]
-        bases = _local_baselines(b, height)
-        caps.append(float(np.percentile(bases - b[:, 1], 85)) if len(idx) >= 4 else None)
-        for i, base in zip(idx, bases):
-            x0, y0, x1, y1 = (int(v) for v in letter_boxes[i])
-            d = Detected(crops[i], (x0, y0, x1 - x0, y1 - y0), line=line_no)
-            d.baseline_at = lambda x, base=base: base  # the local baseline under this letter
-            detected.append(d)
-    known = [c for c in caps if c]
-    fallback = float(np.median(known)) if known else height
+    def build_lines(order):
+        """-> (Detected letters in reading order, their group indices), with baselines and capital heights."""
+        detected, caps, groups = [], [], []
+        for line_no, line in enumerate(_lines(letter_boxes[order], slope)):
+            idx = [order[i] for i in line]
+            b = letter_boxes[idx]
+            bases = _local_baselines(b, height)
+            caps.append(float(np.percentile(bases - b[:, 1], 85)) if len(idx) >= 4 else None)
+            for i, base in zip(idx, bases):
+                x0, y0, x1, y1 = (int(v) for v in letter_boxes[i])
+                d = Detected(crops[i], (x0, y0, x1 - x0, y1 - y0), line=line_no)
+                d.baseline_at = lambda x, base=base: base  # the local baseline under this letter
+                detected.append(d)
+                groups.append(i)
+        known = [c for c in caps if c]
+        fallback = float(np.median(known)) if known else height
+        for d in detected:
+            d.cap = caps[d.line] or fallback
+        return detected, groups
+
+    detected, groups = build_lines(order)
+    # ticks (' and ") float high above their line, where no letter is; a few of them can even form a
+    # "line" of their own. Set them aside as marks and rebuild the lines from the letters alone.
+    per_line = np.bincount([d.line for d in detected])
+    line_base = {n: float(np.median([d.baseline_at(0) for d in detected if d.line == n])) for n in set(per_line.nonzero()[0])}
+    def floats(d):
+        """Above the middle of its own line, or (a few marks on a "line" of their own) just above another
+        line (a tick) or hanging from its baseline (a comma)."""
+        bottom = d.box[1] + d.box[3]
+        if line_base[d.line] - bottom > 0.45 * d.cap:
+            return True
+        return per_line[d.line] <= 4 and any(0.45 * d.cap < b - bottom < 1.3 * d.cap or abs(d.box[1] - b) < 0.3 * d.cap
+                                             for n, b in line_base.items() if n != d.line and per_line[n] > 4)
+
+    aside = [i for d, i in zip(detected, groups)
+             if d.box[3] < 0.6 * d.cap and d.box[2] < 0.35 * d.cap and d.box[3] > 1.3 * d.box[2]
+             and floats(d)]
+    if aside and len(aside) < len(order):
+        order = [i for i in order if i not in aside]
+        small.update({i: crops[i] for i in aside})
+        detected, groups = build_lines(order)
+
+    # punctuation: letter-sized groups that are a dash, ! or ?; small marks near a line
+    for d, i in zip(detected, groups):
+        mark = _punctuation(boxes[letters[i]], d.baseline_at(0), d.cap, small_only=True)
+        if mark:
+            d.kind, d.label, d.top3, d.confidence = "punct", mark, [(mark, 1.0)], 1.0
+    centres = np.array([(d.box[0] + d.box[2] / 2, d.baseline_at(0) - 0.4 * d.cap) for d in detected])
+    marks = []
+    for i, c in small.items():
+        x0, y0, x1, y1 = letter_boxes[i]
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        near = np.flatnonzero(np.abs(centres[:, 0] - mx) < 4 * height)
+        if not len(near):
+            continue
+        k = near[np.argmin(np.abs(centres[near, 1] - my))]  # the line it belongs to
+        base, cap = detected[k].baseline_at(0), detected[k].cap
+        if not base - 1.4 * cap <= my <= base + 0.7 * cap:
+            continue
+        mark = _punctuation(boxes[letters[i]], base, cap)
+        # unread marks are kept too: typed text can still say what they are (see below)
+        m = Detected(c, (int(x0), int(y0), int(x1 - x0), int(y1 - y0)), label=mark, top3=[(mark, 1.0)] if mark else [],
+                     line=detected[k].line, kind="punct")
+        m.baseline_at, m.cap = (lambda x, base=base: base), cap
+        marks.append(m)
+    # two ticks side by side are one double quote
+    marks.sort(key=lambda m: (m.line, m.box[0]))
+    for a, b in zip(marks, marks[1:]):
+        if a.label == b.label == "'" and a.line == b.line and b.box[0] - (a.box[0] + a.box[2]) < 0.6 * a.cap:
+            _join(a, b)
+            a.label, a.top3 = '"', [('"', 1.0)]
+    marks = [m for m in marks if m.kind != "gone"]
+    detected = sorted(detected + marks, key=lambda d: (d.line, d.box[0]))
     for d in detected:
-        d.cap = caps[d.line] or fallback
+        d.placed = normalize(d.ink, d.box[1], d.baseline_at(d.box[0] + d.box[2] / 2), d.cap)
 
     typed = [c for c in (text or "") if c in CHARSET]
     from_text = False
-    if reader is not None and detected:
-        normalized = np.stack([normalize(d.ink, d.box[1], d.baseline_at(d.box[0] + d.box[2] / 2), d.cap)
-                               for d in detected])
+    letters_found = [d for d in detected if d.kind == "letter"]
+    if reader is not None and letters_found:
+        normalized = np.stack([d.placed for d in letters_found])
         raw = reader.probs(normalized)
-        probs = in_context(detected, raw)
+        probs = in_context(letters_found, raw)
         offered = 0.9 * probs + 0.1 * raw  # the guesses shown keep the other case / the digit as options
-        for d, p, q in zip(detected, probs, offered):
+        for d, p, q in zip(letters_found, probs, offered):
             best = int(np.argmax(p))
             others = [i for i in np.argsort(q)[::-1] if i != best][:2]
             d.top3 = [(CHARSET[i], float(q[i])) for i in [best, *others]]
@@ -546,13 +666,64 @@ def read_freeform(photo: Image.Image, reader=None, text: str = None) -> tuple:
                 from_text = True
                 matched = set()
                 for k, j in pairs:
-                    d = detected[k]
+                    d = letters_found[k]
                     d.label, d.top3, d.confidence = typed[j], [(typed[j], 1.0)], 1.0
                     matched.add(k)
-                for k, d in enumerate(detected):
+                for k, d in enumerate(letters_found):
                     d.extra = k not in matched  # a mark that matches nothing typed
-    elif typed and len(typed) == len(detected):
+                _typed_punctuation(detected, text, typed, {k: j for k, j in pairs}, letters_found)
+    elif typed and len(typed) == len(letters_found):
         from_text = True
-        for d, c in zip(detected, typed):
+        for d, c in zip(letters_found, typed):
             d.label, d.top3, d.confidence = c, [(c, 1.0)], 1.0
+        _typed_punctuation(detected, text, typed, dict(enumerate(range(len(typed)))), letters_found)
+    # marks that are still unread are not shown
+    detected = [d for d in detected if d.kind == "letter" or d.label]
     return detected, darkness, from_text
+
+
+def _join(a: Detected, b: Detected):
+    """Put mark b's ink into mark a (one crop over both boxes); b is dropped."""
+    x0, y0 = min(a.box[0], b.box[0]), min(a.box[1], b.box[1])
+    x1, y1 = max(a.box[0] + a.box[2], b.box[0] + b.box[2]), max(a.box[1] + a.box[3], b.box[1] + b.box[3])
+    both = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    for m in (a, b):
+        part = both[m.box[1] - y0:m.box[1] - y0 + m.ink.shape[0], m.box[0] - x0:m.box[0] - x0 + m.ink.shape[1]]
+        np.maximum(part, m.ink[:part.shape[0], :part.shape[1]], out=part)
+    a.ink, a.box = both, (x0, y0, x1 - x0, y1 - y0)
+    b.label, b.kind = None, "gone"
+
+
+def _typed_punctuation(detected: list, text: str, typed: list, pairs: dict, letters_found: list):
+    """The person typed what they wrote: every typed punctuation mark is matched to a mark found
+    between the letters typed before and after it (the first one there, in reading order).
+    The typed text decides: marks read by shape that it does not mention are left unread.
+    pairs: {index in letters_found: index in typed}."""
+    order = {id(d): n for n, d in enumerate(detected)}
+    at = {j: order[id(letters_found[k])] for k, j in pairs.items()}  # typed letter -> place in reading order
+    candidates = [d for d in detected if d.kind == "punct" or d.extra]
+    for d in candidates:
+        if d.kind == "punct":  # an unmatched letter keeps its own label (shown as left out)
+            d.label, d.top3 = None, []
+    used, letter_no = set(), -1
+    for ch in text:
+        if ch in CHARSET:
+            letter_no += 1
+            continue
+        if ch not in READ_PUNCTUATION:
+            continue
+        before = max((at[j] for j in at if j <= letter_no), default=-1)
+        after = min((at[j] for j in at if j > letter_no), default=len(detected))
+        free = [d for d in candidates if id(d) not in used and before < order[id(d)] < after]
+        if not free:
+            continue
+        d = free[0]
+        d.kind, d.label, d.top3, d.confidence, d.extra = "punct", ch, [(ch, 1.0)], 1.0, False
+        used.add(id(d))
+        # a mark of two pieces found as two (the dots of a colon, the ticks of a quote): join the second
+        if ch in ':;"' and len(free) > 1:
+            e = free[1]
+            if e.line == d.line and abs((e.box[0] + e.box[2] / 2) - (d.box[0] + d.box[2] / 2)) < 0.6 * d.cap:
+                _join(d, e)
+                d.placed = normalize(d.ink, d.box[1], d.baseline_at(d.box[0] + d.box[2] / 2), d.cap)
+                used.add(id(e))

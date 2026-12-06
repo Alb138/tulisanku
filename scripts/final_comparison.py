@@ -28,9 +28,9 @@ RESULTS = Path("outputs/results")
 FIGURE = Path("outputs/figures/final_comparison.png")
 COLOURS = {"Mean glyph": "#9a9a9a", "Nearest font": "#6f6f6f", "GAN": "#257de0",
            "GAN + clean (app)": "#f47230", "Diffusion + clean (app versions)": "#00b894",
-           "App: GAN + quality check": "#f47230",  # the app builds on GAN + clean: same hue, diamond marker
+           "App: neat GAN + tidy + quality check": "#f47230",  # the app builds on GAN + clean: same hue, diamond marker
            "App + clearer style (one click)": "#f47230"}  # ... and its offered alternative: square marker
-MARKERS = {"App: GAN + quality check": "D", "App + clearer style (one click)": "s"}
+MARKERS = {"App: neat GAN + tidy + quality check": "D", "App + clearer style (one click)": "s"}
 TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 METRICS = ["legible", "legible_merged", "style_top1", "style_pct", "l1", "iou", "ssim"]
 MODELS = {  # file -> {name in the file: name in the report}
@@ -43,7 +43,7 @@ MODELS = {  # file -> {name in the file: name in the report}
 }
 # The app as a whole: GAN + clean, with the quality check swapping unreadable letters for one of the
 # diffusion versions (scripts/evaluate_studio.py --set drawn; same people and reference letters as trial 0)
-APP = "App: GAN + quality check"
+APP = "App: neat GAN + tidy + quality check"
 # ... with the clearer style the app offers when full style leaves many AI letters hard to read
 # (Studio.suggest_strength; taken for every person it is offered to, the others are unchanged)
 CLEARER = "App + clearer style (one click)"
