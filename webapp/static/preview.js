@@ -58,16 +58,23 @@ export class NotebookPreview {
         const t = Math.tan((slant * Math.PI) / 180);
         polys = polys.map((p) => p.map(([x, y]) => [x + t * y, y]));
       }
-      const xs = polys.flat().map((p) => p[0]);
+      // spacing: the ink, but a tail below the line reaches under the neighbours (font.spacing_extent)
+      const pts = polys.flat(), xs = pts.map((p) => p[0]);
+      const body = pts.filter((p) => p[1] >= -d.tailCut).map((p) => p[0]);
+      let xmin = Math.min(...xs), xmax = Math.max(...xs);
+      if (body.length) {
+        xmin = Math.max(xmin, Math.min(...body) - d.tailReach);
+        xmax = Math.min(xmax, Math.max(...body) + d.tailReach);
+      }
       const path = new Path2D();
       for (const p of polys) contourPath(p, path);
-      result = { path, xmin: Math.min(...xs), xmax: Math.max(...xs) };
+      result = { path, xmin, xmax };
     }
     cache.set(ch, result);
     return result;
   }
 
-  // Width of a character in font units, as the font's advance: ink width + 2 side bearings.
+  // Width of a character in font units, as the font's advance: its spacing width + 2 side bearings.
   advance(ch, cache) {
     const d = this.data, sp = this.state.spacing;
     const g = this.glyph(ch, cache);

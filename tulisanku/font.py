@@ -56,6 +56,10 @@ CONTOUR_SMOOTH_PX = 0.6        # smoothing along the outline (Gaussian sigma), i
 TOLERANCE_PX = 0.15            # simplification error allowed, in 64-px image pixels
 MIN_AREA_PX = 1.5              # outlines smaller than this (in px^2) are specks
 SIDE_BEARING, SPACE_WIDTH = 50, 280
+# A tail below the line (g j p q y, a comma) may reach under the letters beside it, as in handwriting,
+# instead of pushing them away: spacing counts only the ink above TAIL_CUT x the x-height below the
+# baseline, plus at most TAIL_REACH x the x-height of tail on each side.
+TAIL_CUT, TAIL_REACH = 0.15, 0.35
 PUNCTUATION = ".,:;-'\"!?()"
 OFL = ("This Font Software is licensed under the SIL Open Font License, Version 1.1. "
        "This license is available with a FAQ at: https://openfontlicense.org")
@@ -248,10 +252,23 @@ def _shear(polys: list, degrees: float) -> list:
     return [np.column_stack([p[:, 0] + t * p[:, 1], p[:, 1]]) for p in polys]
 
 
-def _glyph(polys: list, side_bearing: float = SIDE_BEARING):
-    """Draw oriented polygons as all-off-curve quadratic contours; returns (glyph, advance width)."""
+def spacing_extent(polys: list, x_height: float) -> tuple:
+    """(left, right) of a glyph for spacing, in font units: its ink, except that a tail below the line
+    may reach under its neighbours (TAIL_CUT, TAIL_REACH)."""
+    pts = np.concatenate(polys)
+    lo, hi = float(pts[:, 0].min()), float(pts[:, 0].max())
+    body = pts[pts[:, 1] >= -TAIL_CUT * x_height, 0]
+    if not len(body):
+        return lo, hi
+    reach = TAIL_REACH * x_height
+    return max(lo, float(body.min()) - reach), min(hi, float(body.max()) + reach)
+
+
+def _glyph(polys: list, side_bearing: float = SIDE_BEARING, extent: tuple = None):
+    """Draw oriented polygons as all-off-curve quadratic contours; returns (glyph, advance width).
+    extent: (left, right) used for spacing (spacing_extent); default the ink's."""
     pen = TTGlyphPen(None)
-    x_min = min(p[:, 0].min() for p in polys)
+    x_min, x_max = extent or (min(p[:, 0].min() for p in polys), max(p[:, 0].max() for p in polys))
     shift = side_bearing - x_min
     for p in polys:
         pts = np.round(p + [shift, 0]).astype(int)
@@ -259,8 +276,7 @@ def _glyph(polys: list, side_bearing: float = SIDE_BEARING):
         if len(pts) >= 3:
             pen.qCurveTo(*map(tuple, pts.tolist()), None)
             pen.closePath()
-    width = max(p[:, 0].max() for p in polys) - x_min
-    return pen.glyph(), int(round(width + 2 * side_bearing))
+    return pen.glyph(), int(round(x_max - x_min + 2 * side_bearing))
 
 
 def _notdef():
@@ -322,12 +338,17 @@ def outline_data(outlines: dict, design: Design = Design()) -> dict:
       bounce   per character: dy = bounce * u0 * BOUNCE_PX * UNITS_PER_PX, tilt = bounce * u1 *
                BOUNCE_DEGREES, around the middle of its ink on the baseline (as _bounce)
       slant    x += y * tan(slant)
-      spacing  advance = ink width + 2 * SIDE_BEARING * spacing; space = SPACE_WIDTH * spacing"""
+      spacing  advance = right - left + 2 * SIDE_BEARING * spacing, the glyph placed with its left
+               at SIDE_BEARING * spacing; space = SPACE_WIDTH * spacing. left/right: the ink's, but a
+               tail below -tailCut (font units) reaches at most tailReach under the neighbours
+               (spacing_extent, measured after bounce and slant)"""
     glyphs = {}
     for ch, polys in outlines.items():
         u = np.random.default_rng(ord(ch)).uniform(-1, 1, 2)
         glyphs[ch] = {"contours": [np.round(p, 1).tolist() for p in polys], "bounce": u.round(6).tolist()}
+    x_height = _x_height(outlines)
     return {"upm": UPM, "capHeight": 700, "sideBearing": SIDE_BEARING, "spaceWidth": SPACE_WIDTH,
+            "tailCut": round(TAIL_CUT * x_height, 1), "tailReach": round(TAIL_REACH * x_height, 1),
             "unitsPerPx": UNITS_PER_PX, "bouncePx": Design.BOUNCE_PX, "bounceDegrees": Design.BOUNCE_DEGREES,
             "ascent": BASELINE_ROW * UNITS_PER_PX, "descent": -(64 - BASELINE_ROW) * UNITS_PER_PX,
             "built": {"weight": design.weight, "smooth": design.smooth}, "glyphs": glyphs}
@@ -350,7 +371,8 @@ def make_font(images: np.ndarray, family: str, chars: str = CHARSET, design: Des
     glyphs, advances = {".notdef": _notdef(), "space": TTGlyphPen(None).glyph()}, {".notdef": 500, "space": space}
     for ch, polys in outlines.items():
         if polys:
-            glyphs[names[ch]], advances[names[ch]] = _glyph(polys, SIDE_BEARING * design.spacing)
+            glyphs[names[ch]], advances[names[ch]] = _glyph(polys, SIDE_BEARING * design.spacing,
+                                                            spacing_extent(polys, x_height))
         else:  # nothing traced (blank image): keep the character typable as a blank
             glyphs[names[ch]], advances[names[ch]] = TTGlyphPen(None).glyph(), space
 

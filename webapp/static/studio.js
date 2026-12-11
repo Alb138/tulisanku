@@ -254,9 +254,10 @@ function openPicker(c) {
   pickerChar = c;
   const ai = !drawnFlags[c];
   const strong = Object.assign(document.createElement("strong"), { textContent: c });
-  $("picker-text").replaceChildren(document.createTextNode(ai ? "Choose a version of " : "You wrote "), strong,
-    document.createTextNode(ai ? ", or reshape it." : ". You can reshape it."));
   const options = ai ? config.versions.filter((v) => versions[v.name]) : [];
+  const waiting = ai && pending.length ? " More versions are still being written: they appear here as they are ready." : "";
+  $("picker-text").replaceChildren(document.createTextNode(ai ? "Choose a version of " : "You wrote "), strong,
+    document.createTextNode((ai ? ", or reshape it." : ". You can reshape it.") + waiting));
   $("picker-options").replaceChildren(...options.map((v) => {
     const b = document.createElement("button");
     b.className = `option${(choice.picks[c] || choice.default) === v.name ? " selected" : ""}`;

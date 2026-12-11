@@ -43,7 +43,7 @@ from tulisanku.data import load_fonts  # noqa: E402
 from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
 from tulisanku.font import PUNCTUATION, Design, font_bytes, glyph_outlines, make_font, outline, outline_data, simplify  # noqa: E402
 from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
-from tulisanku.nist import UPPER, place_writer  # noqa: E402
+from tulisanku.nist import UPPER, ink_box, place_writer  # noqa: E402
 from tulisanku.scan import INSET_MM, ScanError, read_photo  # noqa: E402
 from tulisanku.studio import STRENGTH_LIMITS, Studio, word_image  # noqa: E402
 from tulisanku.template import BOX, PAGE_H, PAGE_W, box_positions  # noqa: E402
@@ -122,6 +122,22 @@ def studio() -> Studio:
 def version_info(name: str, i: int) -> dict:
     model = "GAN" if name.startswith("gan") else "Diffusion"
     return {"name": name, "label": f"Version {'ABCD'[i]}", "model": model}
+
+
+MIN_LETTER_PX = 48  # place_writer's clean-up (specks under 15 px) is set for letters at least this tall
+
+
+def enlarge_small(ink: dict) -> dict:
+    """A photo taken from far away gives letters only ~15 px tall, and the clean-up in place_writer
+    (set for the datasets' letters) would take thin pieces of their strokes for specks of dust: a w
+    lost two of its three strokes. Scale every letter up by the same factor (so their sizes relative
+    to each other stay) until a typical one is MIN_LETTER_PX tall."""
+    heights = [box[1] - box[0] for box in map(ink_box, ink.values()) if box is not None]
+    if not heights or np.median(heights) >= MIN_LETTER_PX:
+        return ink
+    f = MIN_LETTER_PX / float(np.median(heights))
+    return {c: np.asarray(Image.fromarray(a).resize((max(1, round(a.shape[1] * f)), max(1, round(a.shape[0] * f))),
+                                                    Image.Resampling.BICUBIC)) for c, a in ink.items()}
 
 
 def decode_letter(data_url: str) -> np.ndarray:
@@ -321,7 +337,7 @@ def generate():
         abort(400, "Letters must be labelled with one of 0-9, A-Z, a-z.")
     if len(letters) < MIN_LETTERS:
         abort(400, "Use at least one letter.")
-    ink = {c: decode_letter(url) for c, url in letters.items()}
+    ink = enlarge_small({c: decode_letter(url) for c, url in letters.items()})
     # the person's own punctuation, already placed on the line by the reader (64x64, dataset layout)
     marks = {}
     for c, url in (body.get("marks") or {}).items() if isinstance(body.get("marks"), dict) else []:
