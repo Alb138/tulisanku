@@ -10,8 +10,10 @@ Versions (alternative alphabets to choose from, whole or letter by letter):
                  offers one (N_DIFFUSION): on the 32 drawn sessions the diffusion alphabets read
                  correctly 64-71% of the time against the GAN's 89% (it draws every letter from
                  its own noise and covers all the training styles, odd scripts and display fonts
-                 included), so it is there for variety and as spare letters for the audit; one
-                 version is ready in ~15 s instead of ~38 s for three, on less memory.
+                 included), so it is there for variety and as spare letters for the audit. One
+                 version instead of three: ready sooner and on less memory, for 1 point of
+                 readability after the audit (0.918 vs 0.929 on the drawn sessions, -1.0 +- 0.8;
+                 style 0.922 vs 0.920).
   "gan-N"        without a usable diffusion model: the GAN with the person's style code blended
                  half-way towards the N-th most similar NIST writer's code. Random nudges barely
                  changed the letters (the generator ignores most directions of its 256-number

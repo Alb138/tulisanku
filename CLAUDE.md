@@ -38,14 +38,17 @@ results never makes the app's choices. Keep it that way.
 
 ## Key results (k = 5 reference letters; scripts/final_comparison.py, outputs/results/)
 - 32 drawn sessions from 30 people (our own collection, test only): the app (GAN + tidy + quality
-  check) reads 92.9% correctly with a style score of 0.920; the nearest existing font reads 93.2%
-  but scores only 0.556 on style (0.5 = chance).
+  check, 1 diffusion version) reads 91.8% correctly with a style score of 0.922; the nearest
+  existing font reads 93.2% (difference -1.3 +- 3.3 points, not significant) but scores only 0.556
+  on style (0.5 = chance; app +0.366 +- 0.109). With "clearer style": 94.3% / 0.913.
 - The neat fine-tune raised the GAN's readability from 81.3% to 88.9% at the same style.
 - Diffusion alphabets read 64-71% vs the GAN's 89%, so the GAN stays the default.
-- These app numbers were measured with 3 diffusion versions; the app now offers 1
-  (`studio.N_DIFFUSION`). Re-run `scripts/evaluate_studio.py --set drawn --diffusion
-  checkpoints/diffusion_large/ema_030000.pt --guidance 5 --ddim-steps 25` and then
-  `scripts/final_comparison.py` before quoting final numbers.
+- With 3 diffusion versions the app read 92.9% (more spare letters for the quality check:
+  -1.0 +- 0.8 points with 1, style unchanged); 1 was kept for speed and memory
+  (`outputs/results/studio_drawn_3versions.csv` keeps the 3-version run).
+- Re-measure after changing the app: `scripts/evaluate_studio.py --set drawn --diffusion
+  checkpoints/diffusion_large/ema_030000.pt --guidance 5 --ddim-steps 25`, then
+  `scripts/final_comparison.py`.
 
 ## Rules (important)
 - **Never commit or publish anything in `data/`.** It holds friends' handwriting (collected with
@@ -74,6 +77,5 @@ results never makes the app's choices. Keep it that way.
   reported on held-out test sets.
 
 ## Still to do
-- Re-run the app evaluation with 1 diffusion version (above), update README numbers.
 - Report (title page, abstract, intro, related work, method, results, discussion and limitations,
   conclusion, references, team contributions), slides, demo video (< 5 min).
