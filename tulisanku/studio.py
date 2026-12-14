@@ -6,7 +6,12 @@ can then make more versions and rebuild the font when a slider moves, without th
 Versions (alternative alphabets to choose from, whole or letter by letter):
   "gan"          the GAN's alphabet: fast, and the version evaluated most
   "diffusion-N"  the diffusion model's alphabet from noise seed N. Each seed is a different,
-                 equally plausible way to write the missing letters in the same style.
+                 equally plausible way to write the missing letters in the same style. The app
+                 offers one (N_DIFFUSION): on the 32 drawn sessions the diffusion alphabets read
+                 correctly 64-71% of the time against the GAN's 89% (it draws every letter from
+                 its own noise and covers all the training styles, odd scripts and display fonts
+                 included), so it is there for variety and as spare letters for the audit; one
+                 version is ready in ~15 s instead of ~38 s for three, on less memory.
   "gan-N"        without a usable diffusion model: the GAN with the person's style code blended
                  half-way towards the N-th most similar NIST writer's code. Random nudges barely
                  changed the letters (the generator ignores most directions of its 256-number
@@ -75,7 +80,8 @@ START_STEPS = (1.0, 0.9, 0.8, 0.75, 0.65, 0.5)  # strengths tried for the sugges
 START_FAILS = 0.15      # suggest the first of them at which at most this share of AI letters fails
 SITS_LOW = "gjpqyJQf"   # characters that may hang below the line
 OFF_LINE = 0.3          # floating above / hanging below the line by more than this x capital height
-N_VERSIONS = 3          # alternatives besides "gan"
+N_VERSIONS = 3          # "gan-N" alternatives besides "gan" (no diffusion model)
+N_DIFFUSION = 1         # "diffusion-N" alternatives besides "gan" (see the notes above)
 BLEND = 0.5             # "gan-N" fallback versions: how far towards the similar writer's code
 
 
@@ -100,8 +106,9 @@ class Studio:
     composing alphabets and the quality check never wait for either once the versions exist."""
 
     def __init__(self, gan: AdaptedGan, diffusion: DiffusionModel = None, style_stats: Path = None,
-                 restore_dots: bool = True, tidy: float = 1.0):
+                 restore_dots: bool = True, tidy: float = 1.0, n_diffusion: int = N_DIFFUSION):
         self.gan = gan
+        self.n_diffusion = n_diffusion
         self.tidy = tidy  # how far tidy() evens out the AI's letters (0 = off)
         self.gan_lock, self.diffusion_lock = threading.Lock(), threading.Lock()
         self.restore_dots = restore_dots
@@ -114,7 +121,7 @@ class Studio:
     def versions(self) -> list:
         """Version names offered to the person, the default ("gan") first."""
         if self.diffusion is not None:
-            return ["gan", *(f"diffusion-{i}" for i in range(N_VERSIONS))]
+            return ["gan", *(f"diffusion-{i}" for i in range(self.n_diffusion))]
         return ["gan", *(f"gan-{i + 1}" for i in range(N_VERSIONS))] if self.writer_codes is not None else ["gan"]
 
     @property

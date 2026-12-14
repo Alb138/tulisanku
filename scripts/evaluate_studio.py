@@ -33,7 +33,7 @@ from tulisanku.diffusion_model import DiffusionModel  # noqa: E402
 from tulisanku.evaluation import pick_references, scores  # noqa: E402
 from tulisanku.legibility import AUDIT_CHECKPOINT, Reader  # noqa: E402
 from tulisanku.nist import UPPER, capital_height, clean_scan, ink_box  # noqa: E402
-from tulisanku.studio import ALL, Studio, has_dot  # noqa: E402
+from tulisanku.studio import ALL, N_DIFFUSION, Studio, has_dot  # noqa: E402
 from tulisanku.style import StyleGallery, StyleJudge  # noqa: E402
 from tulisanku.traits import TYPICAL_HEIGHT  # noqa: E402
 
@@ -73,6 +73,8 @@ def main():
     parser.add_argument("--diffusion", type=Path, default=None, help="diffusion checkpoint for the versions")
     parser.add_argument("--guidance", type=float, default=1.0)
     parser.add_argument("--ddim-steps", type=int, default=25)
+    parser.add_argument("--diffusion-versions", type=int, default=N_DIFFUSION,
+                        help="diffusion versions besides the GAN's, as in the app (they are also the audit's spare letters)")
     parser.add_argument("--writers", type=int, default=50)
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--strengths", type=float, nargs="+", default=[0.5, 0.75, 1.25])
@@ -103,7 +105,7 @@ def main():
     diffusion = (DiffusionModel(args.diffusion, guidance=args.guidance, n_steps=args.ddim_steps)
                  if args.diffusion else None)
     # the style statistics were measured with gan_style's style encoder; the neat fine-tune keeps it unchanged
-    studio = Studio(gan, diffusion, Path("checkpoints/gan_style/style_stats.pt"))
+    studio = Studio(gan, diffusion, Path("checkpoints/gan_style/style_stats.pt"), n_diffusion=args.diffusion_versions)
     audit_reader = Reader(AUDIT_CHECKPOINT) if AUDIT_CHECKPOINT.exists() else None
     print(f"versions: {studio.versions}; audit: {'on' if audit_reader else 'skipped (no audit classifier yet)'}",
           flush=True)

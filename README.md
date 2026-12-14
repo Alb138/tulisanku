@@ -166,9 +166,10 @@ Double-click the `.ttf` and choose Install to type with it in Word or any other 
    lowercase letters the AI has not seen and will write for you.
 3. **Studio**: your text written live on a notebook page. Slant, spacing and bounce move it
    instantly (the page draws from the font's own outlines with the same math as the font file);
-   weight, smoothness and style strength apply when you let go. The AI's versions (diffusion
-   samples from `checkpoints/diffusion_large/` on a GPU, otherwise GAN variations) arrive in the
-   background; pick one, or single letters, or reshape any letter's outline. A quality check reads
+   weight, smoothness and style strength apply when you let go. The AI's other version (a
+   diffusion sample from `checkpoints/diffusion_large/` on a GPU, otherwise GAN variations) arrives
+   in the background: the GAN's letters read better (89% vs 64-71% for diffusion samples), so it
+   stays the default and diffusion adds variety and spare letters for the quality check; pick one, or single letters, or reshape any letter's outline. A quality check reads
    back every AI letter (and checks that it sits on the line) and swaps failing ones for a version
    that passes. The AI's letters are tidied towards your own slant, sizes, line and pen width
    (`tulisanku/neatness.py`), and your own letters are traced from the photo at 4x the detail the
